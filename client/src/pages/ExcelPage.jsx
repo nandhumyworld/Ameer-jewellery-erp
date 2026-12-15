@@ -289,7 +289,22 @@ export default function ExcelPage() {
             </div>
             {importResult.skipped?.length > 0 && (
               <div className="text-amber-900">
-                Skipped: {importResult.skipped.slice(0, 5).map(s => `${s.item_code} (${s.reason})`).join(', ')}
+                <div className="flex items-center justify-between font-bold mb-1">
+                  <span>Skipped rows (not imported):</span>
+                  <button
+                    onClick={() => exportSheetsToExcel([{ name: 'Skipped', rows: importResult.skipped }], `Ameer_Import_Skipped_${todayLocal()}.xlsx`)}
+                    className="px-2 py-1 bg-white border border-amber-300 rounded cursor-pointer"
+                  >
+                    Download list
+                  </button>
+                </div>
+                <div className="max-h-48 overflow-y-auto bg-white border border-amber-200 rounded">
+                  {importResult.skipped.map((sk, i) => (
+                    <div key={i} className="px-2 py-1 border-b border-amber-100">
+                      <span className="font-mono font-bold">{sk.item_code || '(blank)'}</span> - {sk.reason}
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
           </div>

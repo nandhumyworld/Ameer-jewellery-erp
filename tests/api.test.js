@@ -247,3 +247,14 @@ test('printing: server LAN printing is off unless enabled', async () => {
   assert.equal(r.status, 400);
   assert.match(r.data.error, /turned off/);
 });
+
+test('import: a full stock file (3,000 rows) goes in one upload', async () => {
+  const rows = Array.from({ length: 3000 }, (_, i) => ({
+    item_code: `BG-${String(i + 1).padStart(4, '0')}`, item_name: `Bangle ${i + 1}`, category: 'Bangle', metal_type: 'Gold 916', gross_wt: 10 + (i % 7), stone_wt: 0
+  }));
+  const res = await admin.post('/api/excel/import', { rows });
+  assert.equal(res.status, 200);
+  assert.equal(res.data.inserted, 3000);
+  assert.equal(res.data.skippedCount, 0);
+  assert.equal((await admin.get('/api/stock/next-code?category=Bangle')).data.nextCode, 'BG-3001');
+});
