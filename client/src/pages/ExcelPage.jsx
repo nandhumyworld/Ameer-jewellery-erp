@@ -2,6 +2,7 @@ import { useState } from 'react';
 import * as XLSX from 'xlsx';
 import { Upload, Download, FileSpreadsheet, CheckCircle2, AlertCircle } from 'lucide-react';
 import { api } from '../lib/api';
+import { todayLocal } from '../lib/shop';
 import { exportSheetsToExcel } from '../lib/format';
 
 const TARGET_FIELDS = [
@@ -35,11 +36,13 @@ export default function ExcelPage() {
     const wb = XLSX.read(buf, { type: 'array' });
     const firstSheet = wb.Sheets[wb.SheetNames[0]];
     const json = XLSX.utils.sheet_to_json(firstSheet, { defval: '' });
+    // Same rows as displayed text, so tag numbers keep leading zeros (e.g. "00123", not 123)
+    const jsonText = XLSX.utils.sheet_to_json(firstSheet, { defval: '', raw: false });
 
     if (!json.length) return;
     const headers = Object.keys(json[0]);
     setRawHeaders(headers);
-    setRawRows(json);
+    setRawRows(json.map((r, i) => ({ ...r, __text: jsonText[i] || {} })));
 
     // Smart auto-mapping by column header aliases
     const autoMap = {};
@@ -90,7 +93,7 @@ export default function ExcelPage() {
           ]
         }
       ],
-      'AURUM_JEWEL_POS_Import_Template.xlsx'
+      'Ameer_ERP_Stock_Import_Template.xlsx'
     );
   };
 
@@ -98,7 +101,7 @@ export default function ExcelPage() {
     const mapped = {};
     for (const tf of TARGET_FIELDS) {
       const srcCol = mapping[tf.key];
-      mapped[tf.key] = srcCol ? row[srcCol] : '';
+      mapped[tf.key] = srcCol ? (tf.key === 'item_code' ? String(row.__text?.[srcCol] ?? row[srcCol]).trim() : row[srcCol]) : '';
     }
     const gross = parseFloat(mapped.gross_wt) || 0;
     const stone = parseFloat(mapped.stone_wt) || 0;
@@ -127,11 +130,11 @@ export default function ExcelPage() {
 
   const handleExport = async (type) => {
     const data = await api.get(`/api/excel/export-data?type=${type}`);
-    const dateStr = new Date().toISOString().slice(0, 10);
+    const dateStr = todayLocal();
     if (type === 'stock') {
-      exportSheetsToExcel([{ name: 'Stock', rows: data.stock }], `AURUM_Stock_${dateStr}.xlsx`);
+      exportSheetsToExcel([{ name: 'Stock', rows: data.stock }], `Ameer_Stock_${dateStr}.xlsx`);
     } else if (type === 'gstr1') {
-      exportSheetsToExcel([{ name: 'Estimate_Sales', rows: data.gstr1 }], `AURUM_Estimate_Sales_${dateStr}.xlsx`);
+      exportSheetsToExcel([{ name: 'Estimate_Sales', rows: data.gstr1 }], `Ameer_Estimate_Sales_${dateStr}.xlsx`);
     } else {
       exportSheetsToExcel(
         [
@@ -144,7 +147,7 @@ export default function ExcelPage() {
           { name: 'Karigar_Ledger', rows: data.karigar_txns },
           { name: 'Cash_Book', rows: data.cash_book }
         ],
-        `AURUM_Full_DB_Backup_${dateStr}.xlsx`
+        `Ameer_ERP_Full_Backup_${dateStr}.xlsx`
       );
     }
   };
@@ -158,7 +161,7 @@ export default function ExcelPage() {
             <FileSpreadsheet className="w-4 h-4 text-amber-700" />
             1-Click Excel Exports & Estimate Sales Register
           </h2>
-          <p className="text-xs text-stone-500">Download clean .xlsx spreadsheets directly from the SQLite database.</p>
+          <p className="text-xs text-stone-500">Download clean .xlsx spreadsheets directly from the database.</p>
         </div>
         <div className="flex flex-wrap gap-2">
           <button
@@ -236,7 +239,7 @@ export default function ExcelPage() {
                   disabled={busy || validCount === 0}
                   className="px-4 py-1.5 bg-amber-600 hover:bg-amber-700 disabled:opacity-40 text-white font-bold rounded-lg cursor-pointer"
                 >
-                  {busy ? 'Importing...' : `Import ${validCount} Valid Rows to SQLite`}
+                  {busy ? 'Importing...' : `Import ${validCount} Valid Rows`}
                 </button>
               </div>
               <div className="max-h-64 overflow-y-auto">
@@ -282,7 +285,7 @@ export default function ExcelPage() {
         {importResult && (
           <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs space-y-1">
             <div className="font-bold text-emerald-900">
-              Import Complete: {importResult.inserted} items added to SQLite! ({importResult.skippedCount} skipped)
+              Import Complete: {importResult.inserted} items added! ({importResult.skippedCount} skipped)
             </div>
             {importResult.skipped?.length > 0 && (
               <div className="text-amber-900">

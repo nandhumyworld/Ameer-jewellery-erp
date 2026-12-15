@@ -1,4 +1,5 @@
 import BarcodeSvg from './BarcodeSvg';
+import { getShopName } from '../lib/shop';
 
 function BisHallmarkIcon({ size = 10 }) {
   return (
@@ -72,7 +73,7 @@ export default function TagPreviewCard({ item, tagSettings, zoom = 1, showGuides
         <div className="flex items-center justify-between gap-0.5 font-bold tracking-tight">
           {Boolean(t.show_shop_name) && (
             <span className="truncate uppercase" style={{ fontSize: `${Math.max(5, fontSizePt - 1)}pt` }}>
-              AURUM JEWEL POS
+              {getShopName()}
             </span>
           )}
           <div className="flex items-center gap-0.5 shrink-0">

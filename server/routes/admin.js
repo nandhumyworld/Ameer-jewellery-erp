@@ -1,30 +1,29 @@
+// Retire / restore stock items. Mounted behind requireFeature('RETIRE').
+// Items are NEVER deleted: the database blocks it. Retired tags can never be reused.
 const express = require('express');
 const { db } = require('../db');
+const { requireAdminPin, requireRole } = require('../auth');
 
 const router = express.Router();
 
-function requireAdminPin(req, res, next) {
-  const pin = req.headers['x-admin-pin'] || req.body?.pin || req.query?.pin;
-  const row = db.prepare(`SELECT value FROM settings WHERE key = 'admin_pin'`).get();
-  if (!row || String(pin || '') !== String(row.value)) {
-    return res.status(403).json({ error: 'Invalid or missing 4-digit Admin PIN' });
-  }
-  next();
-}
+router.use(requireAdminPin());
 
-router.use(requireAdminPin);
+const parseIds = ids => (Array.isArray(ids) ? ids.map(n => parseInt(n, 10)).filter(n => Number.isInteger(n) && n > 0) : []);
 
-router.get('/stock', (req, res) => {
-  const { fromDate = '', toDate = '', category = 'ALL', status = 'ALL', item_code = '' } = req.query;
+router.get('/stock', async (req, res) => {
+  const { fromDate = '', toDate = '', category = 'ALL', status = 'ALL', item_code = '', retired = 'ACTIVE' } = req.query;
   const where = [];
   const params = [];
 
-  if (fromDate) {
-    where.push(`date(created_at) >= date(?)`);
+  if (retired === 'RETIRED') where.push(`retired_at IS NOT NULL`);
+  else if (retired !== 'ALL') where.push(`retired_at IS NULL`);
+
+  if (/^\d{4}-\d{2}-\d{2}$/.test(fromDate)) {
+    where.push(`created_at::date >= ?::date`);
     params.push(fromDate);
   }
-  if (toDate) {
-    where.push(`date(created_at) <= date(?)`);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(toDate)) {
+    where.push(`created_at::date <= ?::date`);
     params.push(toDate);
   }
   if (category !== 'ALL') {
@@ -35,37 +34,77 @@ router.get('/stock', (req, res) => {
     where.push(`status = ?`);
     params.push(status);
   }
-  if (item_code.trim()) {
-    const q = `%${item_code.trim()}%`;
-    where.push(`(item_code LIKE ? OR item_name LIKE ?)`);
+  if (String(item_code).trim()) {
+    const q = `%${String(item_code).trim()}%`;
+    where.push(`(item_code ILIKE ? OR item_name ILIKE ?)`);
     params.push(q, q);
   }
 
   const sql = `SELECT * FROM stock_items ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY id DESC LIMIT 1000`;
-  const items = db.prepare(sql).all(...params);
+  const items = await db.all(sql, params);
   res.json({ items, total: items.length });
 });
 
-router.post('/permanent-delete', (req, res) => {
-  const { ids = [] } = req.body || {};
-  if (!Array.isArray(ids) || !ids.length) {
-    return res.status(400).json({ error: 'Select at least one stock item to permanently delete' });
-  }
+router.post('/retire', async (req, res) => {
+  const ids = parseIds(req.body?.ids);
+  const reason = String(req.body?.reason || '').trim();
+  if (!ids.length) return res.status(400).json({ error: 'Select at least one stock item to retire' });
+  if (reason.length < 3) return res.status(400).json({ error: 'Enter a reason for retiring (at least 3 characters)' });
 
-  const numericIds = ids.map(n => parseInt(n, 10)).filter(n => !isNaN(n));
-  if (!numericIds.length) return res.status(400).json({ error: 'Invalid item IDs' });
-
-  const tx = db.transaction(() => {
-    const placeholders = numericIds.map(() => '?').join(',');
-    // Remove all traces from audit_scans, unlink stock_item_id on historical bills if any, and hard-delete from stock_items
-    db.prepare(`DELETE FROM audit_scans WHERE stock_item_id IN (${placeholders})`).run(...numericIds);
-    db.prepare(`UPDATE bill_items SET stock_item_id = NULL WHERE stock_item_id IN (${placeholders})`).run(...numericIds);
-    const info = db.prepare(`DELETE FROM stock_items WHERE id IN (${placeholders})`).run(...numericIds);
-    return info.changes;
+  const retired = await db.tx(async t => {
+    const rows = await t.all(
+      `UPDATE stock_items SET retired_at = now(), retired_by = ?, retired_reason = ?
+        WHERE id = ANY(?::bigint[]) AND retired_at IS NULL
+        RETURNING id, item_code`,
+      [req.user.username, reason, ids]
+    );
+    for (const r of rows) {
+      await t.run(
+        `INSERT INTO stock_retire_log (stock_item_id, item_code, action, reason, done_by) VALUES (?, ?, 'RETIRE', ?, ?)`,
+        [r.id, r.item_code, reason, req.user.username]
+      );
+    }
+    return rows;
   });
+  res.json({ ok: true, retiredCount: retired.length, codes: retired.map(r => r.item_code) });
+});
 
-  const deletedCount = tx();
-  res.json({ ok: true, deletedCount });
+// Only an ADMIN (plus the PIN) can bring a retired item back. The tag returns to the SAME item.
+router.post('/restore', requireRole('ADMIN'), async (req, res) => {
+  const ids = parseIds(req.body?.ids);
+  const reason = String(req.body?.reason || '').trim();
+  if (!ids.length) return res.status(400).json({ error: 'Select at least one retired item to restore' });
+  if (reason.length < 3) return res.status(400).json({ error: 'Enter a reason for restoring (at least 3 characters)' });
+
+  const restored = await db.tx(async t => {
+    const rows = await t.all(
+      `UPDATE stock_items SET retired_at = NULL, retired_by = NULL, retired_reason = NULL
+        WHERE id = ANY(?::bigint[]) AND retired_at IS NOT NULL
+        RETURNING id, item_code`,
+      [ids]
+    );
+    for (const r of rows) {
+      await t.run(
+        `INSERT INTO stock_retire_log (stock_item_id, item_code, action, reason, done_by) VALUES (?, ?, 'RESTORE', ?, ?)`,
+        [r.id, r.item_code, reason, req.user.username]
+      );
+    }
+    return rows;
+  });
+  res.json({ ok: true, restoredCount: restored.length, codes: restored.map(r => r.item_code) });
+});
+
+router.get('/retire-log', async (req, res) => {
+  const itemId = parseInt(req.query.item_id, 10);
+  const rows = Number.isInteger(itemId)
+    ? await db.all(`SELECT * FROM stock_retire_log WHERE stock_item_id = ? ORDER BY id DESC`, [itemId])
+    : await db.all(`SELECT * FROM stock_retire_log ORDER BY id DESC LIMIT 300`);
+  res.json(rows);
+});
+
+// The old hard-delete is gone for good.
+router.post('/permanent-delete', (req, res) => {
+  res.status(410).json({ error: 'Permanent delete has been removed. Stock items can only be retired.' });
 });
 
 module.exports = router;

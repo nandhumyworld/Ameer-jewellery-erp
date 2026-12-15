@@ -1,4 +1,5 @@
 import { api } from './api';
+import { getShopName } from './shop';
 
 const BT_SERVICE_UUIDS = [
   '000018f0-0000-1000-8000-00805f9b34fb',
@@ -17,7 +18,7 @@ export function buildEscPosBytes(mode, data = {}, printerName = '80mm Thermal Pr
     text = [
       `${ESC}@`,
       `${ESC}a\x01`,
-      `${ESC}E\x01AURUM JEWEL POS\n${ESC}E\x00`,
+      `${ESC}E\x01${getShopName()}\n${ESC}E\x00`,
       `80mm Bluetooth Thermal Test\n`,
       `------------------------------------------------\n`,
       `${ESC}a\x00`,
@@ -31,7 +32,7 @@ export function buildEscPosBytes(mode, data = {}, printerName = '80mm Thermal Pr
     const out = [
       `${ESC}@`,
       `${ESC}a\x01`,
-      `${ESC}E\x01AURUM JEWEL POS\n${ESC}E\x00`,
+      `${ESC}E\x01${getShopName()}\n${ESC}E\x00`,
       mode === 'ADVANCE' ? `*** ORDER / ADVANCE RECEIPT ***\n` : `*** ESTIMATE BILL ***\n`,
       `------------------------------------------------\n`,
       `${ESC}a\x00`,

@@ -4,6 +4,7 @@ import {
   Plus, Check, ShieldAlert
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { getShopName } from '../lib/shop';
 import { buildWhatsAppUrl } from '../lib/format';
 
 function ItemThumbnail({ item }) {
@@ -157,7 +158,7 @@ export default function AuditPage({ networkInfo, printerSettings = {} }) {
       .slice(0, 40)
       .map(m => `• ${m.item_code} (${m.tray_location}) - ${Number(m.net_wt).toFixed(3)}g [${m.status}]`)
       .join('\n');
-    const txt = `*AURUM JEWEL POS — MISSING STOCK SLIP*\nSession: ${summary.session.title}\nMissing: ${summary.totalMissing} / ${summary.totalExpected}\n\n${lines}`;
+    const txt = `*${getShopName()} — MISSING STOCK SLIP*\nSession: ${summary.session.title}\nMissing: ${summary.totalMissing} / ${summary.totalExpected}\n\n${lines}`;
     window.open(buildWhatsAppUrl('', txt), '_blank');
   };
 

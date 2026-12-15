@@ -1,10 +1,11 @@
 import { useState, useEffect } from 'react';
 import { ShieldCheck, AlertTriangle, HardDriveDownload, CheckCircle2, Database } from 'lucide-react';
 import { api } from '../lib/api';
+import { todayLocal } from '../lib/shop';
 import { formatINR, formatWt, exportSheetsToExcel } from '../lib/format';
 
 export default function ClosingPage() {
-  const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [date, setDate] = useState(() => todayLocal());
   const [tally, setTally] = useState(null);
   const [backups, setBackups] = useState({ files: [], history: [], backupsDir: '' });
   const [actuals, setActuals] = useState({ gold: '', silver: '', oldGold: '', cash: '', notes: '' });
@@ -39,7 +40,7 @@ export default function ClosingPage() {
     setBusy(true);
     setClosingMsg('');
     try {
-      // 1. Save daily closing + create timestamped SQLite .db copy in /backups
+      // 1. Save daily closing + server takes database backups automatically
       const res = await api.post('/api/closing/close-day', {
         date,
         gold_actual: Number(actuals.gold) || 0,
@@ -61,10 +62,10 @@ export default function ClosingPage() {
           { name: 'Karigar_Ledger', rows: dump.karigar_txns },
           { name: 'Cash_Book', rows: dump.cash_book }
         ],
-        `AURUM_JEWEL_POS_Backup_${date}.xlsx`
+        `Ameer_ERP_Backup_${date}.xlsx`
       );
 
-      setClosingMsg(`Day Closed! SQLite DB saved to /backups/${res.backupFileName} & Excel Backup downloaded.`);
+      setClosingMsg(`Day Closed! Saved to the database (server backups run automatically) & Excel Backup downloaded.`);
       loadData(date);
     } catch (err) {
       setClosingMsg(`Error: ${err.message}`);
@@ -213,12 +214,12 @@ export default function ClosingPage() {
           />
         </div>
 
-        {/* Saved SQLite Backups on Disk */}
+        {/* Database backups */}
         <div className="bg-white p-4 rounded-xl border border-stone-200 shadow-xs space-y-3 text-xs">
           <div className="flex items-center justify-between border-b border-stone-100 pb-2">
             <h3 className="font-bold text-sm text-stone-900 flex items-center gap-2">
               <Database className="w-4 h-4 text-amber-700" />
-              Local /backups Folder ({backups.files.length} SQLite snapshots)
+              Database backups
             </h3>
             <span className="text-[11px] text-stone-500 font-mono truncate max-w-[220px]">{backups.backupsDir}</span>
           </div>
@@ -231,7 +232,7 @@ export default function ClosingPage() {
             ))}
             {backups.files.length === 0 && (
               <div className="py-6 text-center text-stone-400">
-                Click "Close Day & Backup" to save your first timestamped SQLite database backup.
+                Database backups are taken automatically on the server. "Close Day" also downloads an Excel backup.
               </div>
             )}
           </div>

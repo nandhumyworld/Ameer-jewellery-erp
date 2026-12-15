@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { Hammer, Coins, BookOpen, Plus } from 'lucide-react';
 import { api } from '../lib/api';
+import { todayLocal } from '../lib/shop';
 import { formatINR, formatWt } from '../lib/format';
 
 export default function LedgersPage() {
@@ -11,7 +12,7 @@ export default function LedgersPage() {
   const [kTxn, setKTxn] = useState({ txn_type: 'ISSUE_GOLD', description: '', gross_wt: '', touch_percent: '99.5', making_amount: '0' });
 
   const [oldGold, setOldGold] = useState({ rows: [], totals: {} });
-  const [cashDate, setCashDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [cashDate, setCashDate] = useState(() => todayLocal());
   const [cashBook, setCashBook] = useState({ entries: [], opening: 0, receipts: 0, payments: 0, closing: 0 });
   const [cashForm, setCashForm] = useState({ entry_type: 'PAYMENT', category: 'Shop Expense', description: '', amount: '' });
 

@@ -1,27 +1,38 @@
 {
-  "name": "aurum-jewel-pos",
+  "name": "ameer-jewellery-erp",
   "version": "1.0.0",
-  "description": "AURUM JEWEL POS - Jewellery Billing & Inventory Management System",
+  "description": "Ameer Jewellery ERP - Billing & Inventory (Postgres)",
   "main": "server/index.js",
   "scripts": {
     "server": "node server/index.js",
     "client": "npm --prefix client run dev -- --host 0.0.0.0",
-    "dev": "concurrently -n API,UI -c yellow,cyan \"node server/index.js\" \"npm --prefix client run dev -- --host 0.0.0.0\"",
+    "dev": "concurrently -n API,UI -c yellow,cyan \"node --watch-path=server server/index.js\" \"npm --prefix client run dev -- --host 0.0.0.0\"",
     "build": "npm --prefix client run build",
     "start": "node server/index.js",
-    "seed": "node server/seed.js"
+    "migrate": "node server/migrate.js",
+    "db:up": "docker compose up -d",
+    "db:reset": "docker compose down -v && docker compose up -d",
+    "test": "node --test --test-concurrency=1 tests/api.test.js"
   },
-  "keywords": ["jewellery", "pos", "billing", "inventory", "sqlite"],
-  "author": "AURUM JEWEL POS",
+  "keywords": [
+    "jewellery",
+    "pos",
+    "billing",
+    "inventory",
+    "postgres"
+  ],
+  "author": "",
   "license": "ISC",
   "type": "commonjs",
   "dependencies": {
-    "better-sqlite3": "^12.8.0",
-    "cors": "^2.8.6",
+    "dotenv": "^16.6.1",
     "express": "^5.2.1",
-    "xlsx": "^0.18.5"
+    "pg": "^8.23.1"
   },
   "devDependencies": {
     "concurrently": "^9.2.1"
+  },
+  "engines": {
+    "node": ">=22"
   }
 }

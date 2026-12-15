@@ -5,7 +5,7 @@ import TagPreviewCard from '../components/TagPreviewCard';
 import TagPrintModal from '../components/TagPrintModal';
 
 const FIELD_TOGGLES = [
-  { key: 'show_shop_name', label: 'AURUM JEWEL POS' },
+  { key: 'show_shop_name', label: 'Shop Name' },
   { key: 'show_barcode', label: 'Barcodes' },
   { key: 'show_item_code', label: 'Item Code' },
   { key: 'show_gross_wt', label: 'Gross Wt' },
@@ -52,7 +52,7 @@ export default function TagDesignerPage({ tagSettings, printerSettings, onSaved 
     try {
       const res = await api.put('/api/settings/tag', draft);
       onSaved?.(res.tagSettings);
-      setSavedMsg('TSC TE244 Tag Settings saved to SQLite database!');
+      setSavedMsg('TSC TE244 Tag Settings saved!');
       setTimeout(() => setSavedMsg(''), 3500);
     } finally {
       setSaving(false);

@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { Printer, Bluetooth, Wifi, Usb, Tag, FileText, Receipt, Save, CheckCircle2, AlertCircle } from 'lucide-react';
 import { api } from '../lib/api';
+import { getShopName } from '../lib/shop';
 import { dispatchThermalPrint } from '../lib/printer';
 import TagPrintModal from '../components/TagPrintModal';
 
@@ -25,7 +26,7 @@ export default function PrinterSettingsPage({ printerSettings, tagSettings, onSa
     try {
       const updated = await api.put(`/api/printers/${role}`, form);
       onSaved?.(updated);
-      setRoleStatus(role, 'ok', 'Printer settings saved to SQLite database.');
+      setRoleStatus(role, 'ok', 'Printer settings saved.');
     } catch (err) {
       setRoleStatus(role, 'err', err.message);
     } finally {
@@ -420,7 +421,7 @@ export default function PrinterSettingsPage({ printerSettings, tagSettings, onSa
           {browserTestMode === 'THERMAL_USB' ? (
             <div className="w-[76mm] p-3 font-mono text-xs text-black">
               <div className="text-center font-bold text-sm border-b border-dashed border-black pb-2 mb-2">
-                AURUM JEWEL POS
+                {getShopName()}
               </div>
               <div className="text-center font-bold mb-2">80mm USB THERMAL TEST PRINT</div>
               <div>Printer: {form.thermal_printer_name}</div>
@@ -429,7 +430,7 @@ export default function PrinterSettingsPage({ printerSettings, tagSettings, onSa
             </div>
           ) : (
             <div className="p-6 text-black border border-stone-300">
-              <h1 className="text-xl font-bold mb-2">AURUM JEWEL POS — A4 Printer Test Page</h1>
+              <h1 className="text-xl font-bold mb-2">{getShopName()} — A4 Printer Test Page</h1>
               <p className="text-sm mb-1">Printer: <strong>{form.a4_printer_name}</strong></p>
               <p className="text-sm mb-1">Paper Size: <strong>{form.a4_paper_size || 'A4'}</strong> ({form.a4_orientation || 'portrait'})</p>
               <p className="text-sm">Used for Missing Audit Slips and Reports.</p>

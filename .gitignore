@@ -19,3 +19,9 @@ backups/*.db
 .vscode/*
 !.vscode/extensions.json
 .idea
+
+# Private credentials folder (DB passwords etc.) - never commit
+.secrets/
+
+# Tool output
+.playwright-mcp/

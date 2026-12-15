@@ -1,0 +1,17 @@
+**/node_modules
+client/dist
+.git
+.github
+.secrets
+.env
+.env.*
+!.env.example
+.claude
+server/data
+backups
+tests
+db/provision
+db/local-init
+docker-compose.yml
+.playwright-mcp
+*.log

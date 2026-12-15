@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Printer, MessageCircle, X, Wifi, Bluetooth, Usb } from 'lucide-react';
 import { formatINR, buildWhatsAppUrl } from '../lib/format';
 import { dispatchThermalPrint } from '../lib/printer';
+import { getShopName } from '../lib/shop';
 
 export default function ReceiptPrintModal({ mode = 'ESTIMATE_BILL', data, printerSettings = {}, onClose }) {
   const [printMsg, setPrintMsg] = useState({ type: '', text: '' });
@@ -35,13 +36,13 @@ export default function ReceiptPrintModal({ mode = 'ESTIMATE_BILL', data, printe
   const handleWhatsApp = () => {
     let text = '';
     if (isAdvance) {
-      text = `*AURUM JEWEL POS*\n\n*Order / Advance Receipt: ${data.order_no}*\nCustomer: ${data.customer_name}\nItem: ${data.item_description}\nEst Wt: ${Number(data.estimated_wt).toFixed(3)}g\nAdvance Paid: *${formatINR(data.advance_amount)}* (${data.payment_mode})\n${data.is_rate_locked ? `Rate Locked @ ${formatINR(data.locked_rate)}/g` : 'Rate as on Delivery'}\nDelivery Date: ${data.delivery_date || 'TBA'}`;
+      text = `*${getShopName()}*\n\n*Order / Advance Receipt: ${data.order_no}*\nCustomer: ${data.customer_name}\nItem: ${data.item_description}\nEst Wt: ${Number(data.estimated_wt).toFixed(3)}g\nAdvance Paid: *${formatINR(data.advance_amount)}* (${data.payment_mode})\n${data.is_rate_locked ? `Rate Locked @ ${formatINR(data.locked_rate)}/g` : 'Rate as on Delivery'}\nDelivery Date: ${data.delivery_date || 'TBA'}`;
     } else {
       const lines = (data.items || [])
         .map(i => `• ${i.item_code} ${i.item_name} (${Number(i.net_wt).toFixed(3)}g, VA ${i.va_percent}%) = ${formatINR(i.line_total)}`)
         .join('\n');
       text =
-        `*AURUM JEWEL POS — ESTIMATE BILL*\n\n` +
+        `*${getShopName()} — ESTIMATE BILL*\n\n` +
         `*Bill No: ${data.bill_no}*\n` +
         `Date: ${data.created_at}\n` +
         `Customer: ${data.customer_name}\n\n` +
@@ -126,7 +127,7 @@ export default function ReceiptPrintModal({ mode = 'ESTIMATE_BILL', data, printe
         <div className="p-5 bg-stone-100 flex justify-center max-h-[78vh] overflow-y-auto print:p-0 print:bg-white print:max-h-none print:overflow-visible">
           <div className="bg-white w-[76mm] p-3 text-black font-mono text-[11px] leading-snug shadow-sm border border-stone-200 print-only-container">
             <div className="text-center border-b border-dashed border-black pb-2 mb-2">
-              <div className="font-bold text-sm tracking-wide">AURUM JEWEL POS</div>
+              <div className="font-bold text-sm tracking-wide">{getShopName()}</div>
             </div>
 
             <div className="text-center font-bold text-xs mb-1.5 uppercase">

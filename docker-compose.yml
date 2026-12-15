@@ -1,0 +1,24 @@
+# Local development database only (matches the server: PostgreSQL 17, IST).
+# Start:  docker compose up -d        Reset:  docker compose down -v
+services:
+  db:
+    image: postgres:17-alpine
+    container_name: ameer-erp-local-db
+    environment:
+      POSTGRES_USER: ameer
+      POSTGRES_PASSWORD: ameer_local_dev
+      POSTGRES_DB: ameer_erp_local
+      TZ: Asia/Kolkata
+      PGTZ: Asia/Kolkata
+    command: ["postgres", "-c", "timezone=Asia/Kolkata"]
+    ports:
+      - "5433:5432"
+    volumes:
+      - ameer_erp_pgdata:/var/lib/postgresql/data
+      - ./db/local-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ameer -d ameer_erp_local"]
+      interval: 5s
+      retries: 10
+volumes:
+  ameer_erp_pgdata:

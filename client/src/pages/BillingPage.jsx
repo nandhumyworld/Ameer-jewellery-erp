@@ -4,6 +4,7 @@ import {
   History, Printer, MessageCircle, ArrowRightLeft, Plus
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { getShopName } from '../lib/shop';
 import { formatINR, getRateForMetal, buildWhatsAppUrl } from '../lib/format';
 import ReceiptPrintModal from '../components/ReceiptPrintModal';
 
@@ -996,7 +997,7 @@ export default function BillingPage({ settings, printerSettings }) {
                               .map(i => `• ${i.item_code} ${i.item_name} (${Number(i.net_wt).toFixed(3)}g, VA ${i.va_percent}%) = ${formatINR(i.line_total)}`)
                               .join('\n');
                             const txt =
-                              `*AURUM JEWEL POS — ESTIMATE BILL*\n\n` +
+                              `*${getShopName()} — ESTIMATE BILL*\n\n` +
                               `*Bill No: ${b.bill_no}*\n` +
                               `Date: ${b.created_at}\n` +
                               `Customer: ${b.customer_name}\n\n` +

@@ -1,11 +1,21 @@
 const express = require('express');
 const net = require('net');
 const { db } = require('../db');
+const config = require('../config');
 
 const router = express.Router();
 
 function getPrinterSettings() {
-  return db.prepare(`SELECT * FROM printer_settings WHERE id = 1`).get();
+  return db.one(`SELECT * FROM printer_settings WHERE id = 1`);
+}
+
+// Only shop-network printer addresses (192.168.x.x, 10.x.x.x, 172.16-31.x.x) on raw print ports.
+function isAllowedPrinterTarget(ip, port) {
+  const m = String(ip).match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!m || m.slice(1).some(o => Number(o) > 255)) return false;
+  const [a, b] = [Number(m[1]), Number(m[2])];
+  const privateLan = a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31);
+  return privateLan && port >= 9100 && port <= 9109;
 }
 
 function sendRawTcp(host, port, buffer, timeoutMs = 4500) {
@@ -34,13 +44,13 @@ function sendRawTcp(host, port, buffer, timeoutMs = 4500) {
   });
 }
 
-function buildEscPosTestBuffer(printerName) {
+function buildEscPosTestBuffer(printerName, shopName) {
   const ESC = '\x1B';
   const GS = '\x1D';
   const lines = [
     `${ESC}@`,
     `${ESC}a\x01`,
-    `${ESC}E\x01AURUM JEWEL POS\n${ESC}E\x00`,
+    `${ESC}E\x01${shopName}\n${ESC}E\x00`,
     `80mm Thermal Printer Test\n`,
     `------------------------------------------------\n`,
     `${ESC}a\x00`,
@@ -54,7 +64,7 @@ function buildEscPosTestBuffer(printerName) {
   return Buffer.from(lines.join(''), 'ascii');
 }
 
-function buildEscPosReceiptBuffer(mode, data) {
+function buildEscPosReceiptBuffer(mode, data, shopName) {
   const ESC = '\x1B';
   const GS = '\x1D';
   const padRight = (s, w) => String(s || '').slice(0, w).padEnd(w, ' ');
@@ -63,7 +73,7 @@ function buildEscPosReceiptBuffer(mode, data) {
   const out = [
     `${ESC}@`,
     `${ESC}a\x01`,
-    `${ESC}E\x01AURUM JEWEL POS\n${ESC}E\x00`,
+    `${ESC}E\x01${shopName}\n${ESC}E\x00`,
     mode === 'ADVANCE' ? `*** ORDER / ADVANCE RECEIPT ***\n` : `*** ESTIMATE BILL ***\n`,
     `------------------------------------------------\n`,
     `${ESC}a\x00`,
@@ -117,32 +127,32 @@ function buildEscPosReceiptBuffer(mode, data) {
   return Buffer.from(out.join(''), 'ascii');
 }
 
-router.get('/', (req, res) => {
-  res.json(getPrinterSettings());
+router.get('/', async (req, res) => {
+  res.json(await getPrinterSettings());
 });
 
-router.put('/:role', (req, res) => {
+router.put('/:role', async (req, res) => {
   const { role } = req.params;
   const b = req.body || {};
 
   if (role === 'barcode') {
-    db.prepare(`
+    await db.run(`
       UPDATE printer_settings SET
         barcode_printer_name = ?,
         barcode_connection = ?,
         barcode_lan_ip = ?,
         barcode_lan_port = ?,
-        updated_at = datetime('now', 'localtime')
+        updated_at = now()
       WHERE id = 1
-    `).run(
+    `, [
       String(b.barcode_printer_name || 'TSC TE244').trim(),
       b.barcode_connection === 'LAN_RAW' ? 'LAN_RAW' : 'USB_DRIVER',
       String(b.barcode_lan_ip || '192.168.1.101').trim(),
       parseInt(b.barcode_lan_port, 10) || 9100
-    );
+    ]);
   } else if (role === 'thermal') {
     const mode = ['USB', 'BLUETOOTH', 'LAN'].includes(b.thermal_mode) ? b.thermal_mode : 'USB';
-    db.prepare(`
+    await db.run(`
       UPDATE printer_settings SET
         thermal_printer_name = ?,
         thermal_mode = ?,
@@ -150,41 +160,44 @@ router.put('/:role', (req, res) => {
         thermal_lan_port = ?,
         thermal_bt_device = ?,
         thermal_paper_width = ?,
-        updated_at = datetime('now', 'localtime')
+        updated_at = now()
       WHERE id = 1
-    `).run(
+    `, [
       String(b.thermal_printer_name || '80mm Thermal Receipt Printer').trim(),
       mode,
       String(b.thermal_lan_ip || '192.168.1.100').trim(),
       parseInt(b.thermal_lan_port, 10) || 9100,
       String(b.thermal_bt_device || '').trim(),
       parseInt(b.thermal_paper_width, 10) || 80
-    );
+    ]);
   } else if (role === 'a4') {
-    db.prepare(`
+    await db.run(`
       UPDATE printer_settings SET
         a4_printer_name = ?,
         a4_paper_size = ?,
         a4_orientation = ?,
         a4_copies = ?,
-        updated_at = datetime('now', 'localtime')
+        updated_at = now()
       WHERE id = 1
-    `).run(
+    `, [
       String(b.a4_printer_name || 'A4 Laser / Inkjet Printer').trim(),
       b.a4_paper_size === 'A5' ? 'A5' : 'A4',
       b.a4_orientation === 'landscape' ? 'landscape' : 'portrait',
       Math.max(1, Math.min(5, parseInt(b.a4_copies, 10) || 1))
-    );
+    ]);
   } else {
     return res.status(400).json({ error: 'Invalid printer role' });
   }
 
-  res.json(getPrinterSettings());
+  res.json(await getPrinterSettings());
 });
 
 router.post('/thermal/tcp-print', async (req, res) => {
+  if (!config.enableLanPrinting) {
+    return res.status(400).json({ error: 'LAN printing from the server is turned off on this installation (the cloud server cannot reach printers in the shop). Use USB / system print or Bluetooth instead.' });
+  }
   try {
-    const cfg = getPrinterSettings();
+    const cfg = await getPrinterSettings();
     const { ip, port, mode = 'TEST', data = {} } = req.body || {};
     const targetIp = String(ip || cfg.thermal_lan_ip || '').trim();
     const targetPort = parseInt(port || cfg.thermal_lan_port, 10) || 9100;
@@ -192,10 +205,15 @@ router.post('/thermal/tcp-print', async (req, res) => {
     if (!targetIp) {
       return res.status(400).json({ error: 'Thermal Printer LAN IP address is required' });
     }
+    if (!isAllowedPrinterTarget(targetIp, targetPort)) {
+      return res.status(400).json({ error: 'Printer address must be a shop-network IP (192.168.x.x / 10.x.x.x / 172.16-31.x.x) on port 9100-9109' });
+    }
 
+    const shop = await db.one(`SELECT value FROM settings WHERE key = 'shop_name'`);
+    const shopName = shop?.value || 'AMEER JEWELLERY';
     const buf = mode === 'TEST'
-      ? buildEscPosTestBuffer(cfg.thermal_printer_name)
-      : buildEscPosReceiptBuffer(mode, data);
+      ? buildEscPosTestBuffer(cfg.thermal_printer_name, shopName)
+      : buildEscPosReceiptBuffer(mode, data, shopName);
 
     await sendRawTcp(targetIp, targetPort, buf);
     res.json({ ok: true, message: `Sent ${mode} print job to ${targetIp}:${targetPort}` });
