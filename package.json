@@ -1,0 +1,27 @@
+{
+  "name": "aurum-jewel-pos",
+  "version": "1.0.0",
+  "description": "AURUM JEWEL POS - Jewellery Billing & Inventory Management System",
+  "main": "server/index.js",
+  "scripts": {
+    "server": "node server/index.js",
+    "client": "npm --prefix client run dev -- --host 0.0.0.0",
+    "dev": "concurrently -n API,UI -c yellow,cyan \"node server/index.js\" \"npm --prefix client run dev -- --host 0.0.0.0\"",
+    "build": "npm --prefix client run build",
+    "start": "node server/index.js",
+    "seed": "node server/seed.js"
+  },
+  "keywords": ["jewellery", "pos", "billing", "inventory", "sqlite"],
+  "author": "AURUM JEWEL POS",
+  "license": "ISC",
+  "type": "commonjs",
+  "dependencies": {
+    "better-sqlite3": "^12.8.0",
+    "cors": "^2.8.6",
+    "express": "^5.2.1",
+    "xlsx": "^0.18.5"
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.1"
+  }
+}
