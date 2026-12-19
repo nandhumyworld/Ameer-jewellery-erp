@@ -1,11 +1,11 @@
 import { useState, useEffect, useRef } from 'react';
 import {
-  Wifi, ScanBarcode, AlertTriangle, CheckCircle2, Printer, MessageCircle,
-  Plus, Check, ShieldAlert
+  Radio, ScanBarcode, AlertTriangle, CheckCircle2, Printer, MessageCircle,
+  Plus, Check, ShieldAlert, Flag, Download, X, UserRound
 } from 'lucide-react';
 import { api } from '../lib/api';
-import { getShopName } from '../lib/shop';
-import { buildWhatsAppUrl } from '../lib/format';
+import { getShopName, todayLocal } from '../lib/shop';
+import { buildWhatsAppUrl, exportSheetsToExcel } from '../lib/format';
 
 function ItemThumbnail({ item }) {
   if (item.photo_url) {
@@ -19,8 +19,27 @@ function ItemThumbnail({ item }) {
   );
 }
 
-export default function AuditPage({ networkInfo, printerSettings = {} }) {
-  const [staffName, setStaffName] = useState(() => localStorage.getItem('aj_audit_staff') || 'Staff 1');
+const isLot = item => item.stock_type === 'BULK' && Number(item.pieces_needed) > 1;
+
+function downloadMissing(summary) {
+  const rows = (summary?.missing || []).map(m => ({
+    Tag: m.item_code,
+    Name: m.item_name,
+    Category: m.category,
+    Metal: m.metal_type,
+    Purity: m.purity,
+    Net_Wt: Number(m.net_wt),
+    Tray: m.tray_location,
+    Status: m.status,
+    Pieces_Expected: m.pieces_needed,
+    Pieces_Found: m.pieces_found
+  }));
+  const title = String(summary?.session?.title || 'Audit').replace(/[^A-Za-z0-9]+/g, '_');
+  exportSheetsToExcel([{ name: 'Missing', rows }], `Ameer_Audit_Missing_${title}_${todayLocal()}.xlsx`);
+}
+
+export default function AuditPage({ user, printerSettings = {} }) {
+  const scannerName = user?.full_name || user?.username || '';
   const [sessions, setSessions] = useState([]);
   const [activeSessionId, setActiveSessionId] = useState(null);
   const [trayFilter, setTrayFilter] = useState('ALL');
@@ -32,13 +51,15 @@ export default function AuditPage({ networkInfo, printerSettings = {} }) {
   const [sseConnected, setSseConnected] = useState(false);
   const [filters, setFilters] = useState({ trays: [], categories: [] });
   const [newTitle, setNewTitle] = useState('');
+  const [confirmComplete, setConfirmComplete] = useState(false);
+  const [completing, setCompleting] = useState(false);
+  const [result, setResult] = useState(null); // summary returned when an audit is completed
   const scanRef = useRef(null);
 
-  useEffect(() => {
-    localStorage.setItem('aj_audit_staff', staffName);
-  }, [staffName]);
+  const activeSession = sessions.find(s => s.id === activeSessionId) || null;
+  const canScan = activeSession?.status === 'ACTIVE';
 
-  const loadSessionsAndFilters = async () => {
+  const loadSessionsAndFilters = async (preferId = null) => {
     try {
       const [sessList, f] = await Promise.all([
         api.get('/api/audit/sessions'),
@@ -46,17 +67,22 @@ export default function AuditPage({ networkInfo, printerSettings = {} }) {
       ]);
       setSessions(sessList);
       setFilters(f);
-      const active = sessList.find(s => s.status === 'ACTIVE') || sessList[0];
-      if (active && !activeSessionId) {
-        setActiveSessionId(active.id);
-      }
+      setActiveSessionId(current => {
+        if (preferId) return preferId;
+        if (current && sessList.some(s => s.id === current)) return current;
+        const running = sessList.find(s => s.status === 'ACTIVE') || sessList[0];
+        return running ? running.id : null;
+      });
     } catch {
       // ignore
     }
   };
 
   const loadSummary = async (sid = activeSessionId, tray = trayFilter, cat = catFilter) => {
-    if (!sid) return;
+    if (!sid) {
+      setSummary(null);
+      return;
+    }
     try {
       const res = await api.get(
         `/api/audit/sessions/${sid}/summary?tray=${encodeURIComponent(tray)}&category=${encodeURIComponent(cat)}`
@@ -75,19 +101,13 @@ export default function AuditPage({ networkInfo, printerSettings = {} }) {
     loadSummary(activeSessionId, trayFilter, catFilter);
   }, [activeSessionId, trayFilter, catFilter]);
 
-  // Real-time LAN SSE Sync across all staff devices
+  // Live updates: every phone / counter scanning the same audit sees the others' scans.
   useEffect(() => {
     const es = new EventSource('/api/audit/events');
     es.addEventListener('connected', () => setSseConnected(true));
-    es.addEventListener('scan', () => {
-      loadSummary(activeSessionId, trayFilter, catFilter);
-    });
-    es.addEventListener('status_updated', () => {
-      loadSummary(activeSessionId, trayFilter, catFilter);
-    });
-    es.addEventListener('session_created', () => {
-      loadSessionsAndFilters();
-    });
+    es.addEventListener('scan', () => loadSummary(activeSessionId, trayFilter, catFilter));
+    es.addEventListener('status_updated', () => loadSummary(activeSessionId, trayFilter, catFilter));
+    es.addEventListener('session_created', () => loadSessionsAndFilters());
     es.addEventListener('session_completed', () => {
       loadSessionsAndFilters();
       loadSummary(activeSessionId, trayFilter, catFilter);
@@ -105,8 +125,9 @@ export default function AuditPage({ networkInfo, printerSettings = {} }) {
         category_filter: catFilter
       });
       setNewTitle('');
-      await loadSessionsAndFilters();
-      setActiveSessionId(created.id);
+      setFeedback({ kind: 'ok', text: `Audit "${created.title}" started. Scan the tags now.` });
+      await loadSessionsAndFilters(created.id);
+      setTimeout(() => scanRef.current?.focus(), 50);
     } catch (err) {
       setFeedback({ kind: 'err', text: err.message });
     }
@@ -114,18 +135,26 @@ export default function AuditPage({ networkInfo, printerSettings = {} }) {
 
   const handleScan = async (codeOverride = null, stockIdOverride = null, method = 'BARCODE') => {
     const code = (codeOverride ?? scanCode).trim();
-    if (!activeSessionId || (!code && !stockIdOverride)) return;
+    if (!activeSession) {
+      setFeedback({ kind: 'err', text: 'Start an audit first: type a title above and press "Start New Audit".' });
+      return;
+    }
+    if (!canScan) {
+      setFeedback({ kind: 'err', text: 'This audit is completed. Start a new audit to scan again.' });
+      return;
+    }
+    if (!code && !stockIdOverride) return;
 
     try {
       const res = await api.post(`/api/audit/sessions/${activeSessionId}/scan`, {
         item_code: code,
         stock_item_id: stockIdOverride,
-        scanned_by: staffName,
         scan_method: method
       });
+      const lotText = res.pieces_needed > 1 ? ` · ${res.pieces_found} of ${res.pieces_needed} pieces counted` : '';
       setFeedback({
         kind: 'ok',
-        text: `Verified: ${res.item.item_code} (${res.item.item_name}) · Scanned by ${staffName}`
+        text: `Found: ${res.item.item_code} (${res.item.item_name})${lotText} · by ${res.scan.scanned_by}`
       });
       if (!codeOverride && !stockIdOverride) setScanCode('');
       loadSummary();
@@ -133,7 +162,7 @@ export default function AuditPage({ networkInfo, printerSettings = {} }) {
       if (err.status === 409 && err.data?.conflict) {
         setFeedback({
           kind: 'conflict',
-          text: `DUPLICATE LOCK: ${err.data.item?.item_code || code} — ${err.data.error} (${err.data.scanned_at})`
+          text: `${err.data.item?.item_code || code}: ${err.data.error}`
         });
       } else {
         setFeedback({ kind: 'err', text: err.message });
@@ -141,6 +170,23 @@ export default function AuditPage({ networkInfo, printerSettings = {} }) {
       if (!codeOverride && !stockIdOverride) setScanCode('');
     }
     scanRef.current?.focus();
+  };
+
+  const handleComplete = async () => {
+    setCompleting(true);
+    try {
+      const res = await api.post(`/api/audit/sessions/${activeSessionId}/complete`);
+      setResult(res);
+      setConfirmComplete(false);
+      setFeedback(null);
+      await loadSessionsAndFilters(activeSessionId);
+      loadSummary();
+    } catch (err) {
+      setConfirmComplete(false);
+      setFeedback({ kind: 'err', text: err.message });
+    } finally {
+      setCompleting(false);
+    }
   };
 
   const handleStatusChange = async (stockId, newStatus) => {
@@ -156,61 +202,34 @@ export default function AuditPage({ networkInfo, printerSettings = {} }) {
     if (!summary) return;
     const lines = summary.missing
       .slice(0, 40)
-      .map(m => `• ${m.item_code} (${m.tray_location}) - ${Number(m.net_wt).toFixed(3)}g [${m.status}]`)
+      .map(m => `• ${m.item_code} (${m.tray_location}) - ${Number(m.net_wt).toFixed(3)}g [${m.status}]${isLot(m) ? ` ${m.pieces_found}/${m.pieces_needed} pcs` : ''}`)
       .join('\n');
-    const txt = `*${getShopName()} — MISSING STOCK SLIP*\nSession: ${summary.session.title}\nMissing: ${summary.totalMissing} / ${summary.totalExpected}\n\n${lines}`;
+    const txt = `*${getShopName()} — MISSING STOCK SLIP*\nAudit: ${summary.session.title}\nMissing: ${summary.totalMissing} / ${summary.totalExpected}\n\n${lines}`;
     window.open(buildWhatsAppUrl('', txt), '_blank');
   };
 
   const displayedList = showMissingOnly
     ? (summary?.missing || [])
-    : [
-        ...(summary?.missing || []).map(m => ({ ...m, _isMissing: true })),
-        ...(summary?.scanned || []).map(s => ({ ...s, _isMissing: false }))
-      ];
+    : [...(summary?.missing || []), ...(summary?.scanned || [])];
 
   const pct = summary?.totalExpected
     ? Math.round((summary.totalScanned / summary.totalExpected) * 100)
     : 0;
+  const hasLots = summary && summary.expectedPieces !== summary.totalExpected;
 
   return (
     <div className="space-y-4">
-      {/* Top LAN Sync & Staff Selector Banner */}
+      {/* Status bar: live updates + who is scanning */}
       <div className="bg-white p-4 rounded-xl border border-stone-200 shadow-xs flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold ${
-            sseConnected ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
-          }`}>
-            <Wifi className="w-3.5 h-3.5" />
-            {sseConnected ? 'LAN Real-Time Sync Active' : 'Connecting LAN Sync...'}
-          </div>
-          {networkInfo?.urls?.[0] && (
-            <div className="text-xs text-stone-600 bg-stone-100 px-2.5 py-1 rounded-lg font-mono">
-              Staff Phone Wi-Fi URL: <strong>{networkInfo.urls[0]}</strong>
-            </div>
-          )}
+        <div className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold ${
+          sseConnected ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
+        }`}>
+          <Radio className="w-3.5 h-3.5" />
+          {sseConnected ? 'Live updates on: scans from other phones show up here' : 'Connecting live updates...'}
         </div>
-
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <span className="font-semibold text-stone-600">Scanning As:</span>
-          {['Staff 1', 'Staff 2', 'Staff 3'].map(st => (
-            <button
-              key={st}
-              onClick={() => setStaffName(st)}
-              className={`px-3 py-1.5 rounded-lg font-bold cursor-pointer ${
-                staffName === st ? 'bg-amber-950 text-amber-50' : 'bg-stone-100 text-stone-700 hover:bg-stone-200'
-              }`}
-            >
-              {st}
-            </button>
-          ))}
-          <input
-            type="text"
-            value={staffName}
-            onChange={e => setStaffName(e.target.value)}
-            placeholder="Custom Name"
-            className="w-28 px-2 py-1.5 border border-stone-300 rounded-lg font-semibold"
-          />
+        <div className="inline-flex items-center gap-1.5 text-xs text-stone-700">
+          <UserRound className="w-4 h-4 text-stone-500" />
+          Scanning as <strong>{scannerName}</strong>
         </div>
       </div>
 
@@ -222,9 +241,10 @@ export default function AuditPage({ networkInfo, printerSettings = {} }) {
             onChange={e => setActiveSessionId(Number(e.target.value))}
             className="px-2.5 py-1.5 border border-stone-300 rounded-lg font-bold bg-white"
           >
+            {!sessions.length && <option value="">No audits yet</option>}
             {sessions.map(s => (
               <option key={s.id} value={s.id}>
-                #{s.id} {s.title} ({s.status})
+                #{s.id} {s.title} ({s.status === 'ACTIVE' ? 'running' : 'completed'})
               </option>
             ))}
           </select>
@@ -246,6 +266,25 @@ export default function AuditPage({ networkInfo, printerSettings = {} }) {
             <option value="ALL">All Categories</option>
             {(filters.categories || []).map(c => <option key={c} value={c}>{c}</option>)}
           </select>
+
+          {canScan && (
+            <button
+              type="button"
+              onClick={() => setConfirmComplete(true)}
+              className="px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white font-semibold rounded-lg flex items-center gap-1 cursor-pointer"
+            >
+              <Flag className="w-3.5 h-3.5" /> Complete Audit
+            </button>
+          )}
+          {activeSession && !canScan && summary && (
+            <button
+              type="button"
+              onClick={() => setResult(summary)}
+              className="px-3 py-1.5 bg-stone-100 hover:bg-stone-200 text-stone-800 font-semibold rounded-lg cursor-pointer"
+            >
+              View result
+            </button>
+          )}
         </div>
 
         <form onSubmit={handleCreateSession} className="flex items-center gap-1.5">
@@ -266,7 +305,15 @@ export default function AuditPage({ networkInfo, printerSettings = {} }) {
       </div>
 
       {/* Barcode Scanner Box */}
-      <div className="bg-white p-4 rounded-xl border-2 border-amber-300 shadow-xs space-y-3">
+      <div className={`bg-white p-4 rounded-xl border-2 shadow-xs space-y-3 ${canScan ? 'border-amber-300' : 'border-stone-200'}`}>
+        {!canScan && (
+          <div className="px-3 py-2 rounded-lg bg-stone-100 text-stone-700 text-xs font-semibold flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-600" />
+            {!activeSession
+              ? 'Start an audit first: type a title above and press "Start New Audit". Then scan the tags here.'
+              : `"${activeSession.title}" is completed${activeSession.completed_by ? ` (by ${activeSession.completed_by})` : ''}. Start a new audit to scan again.`}
+          </div>
+        )}
         <form
           onSubmit={e => {
             e.preventDefault();
@@ -280,15 +327,17 @@ export default function AuditPage({ networkInfo, printerSettings = {} }) {
               ref={scanRef}
               type="text"
               autoFocus
-              placeholder={`[${staffName}] Scan barcode or enter Item Code (e.g., RG-001)...`}
+              disabled={!canScan}
+              placeholder={canScan ? 'Scan the tag barcode or type the tag number (e.g. P050)...' : 'No running audit'}
               value={scanCode}
               onChange={e => setScanCode(e.target.value.toUpperCase())}
-              className="w-full pl-10 pr-4 py-2.5 text-base font-mono font-bold border border-stone-300 rounded-lg focus:ring-2 focus:ring-amber-500 outline-none"
+              className="w-full pl-10 pr-4 py-2.5 text-base font-mono font-bold border border-stone-300 rounded-lg focus:ring-2 focus:ring-amber-500 outline-none disabled:bg-stone-50"
             />
           </div>
           <button
             type="submit"
-            className="px-5 py-2.5 bg-amber-600 hover:bg-amber-700 text-white font-bold text-sm rounded-lg cursor-pointer"
+            disabled={!canScan}
+            className="px-5 py-2.5 bg-amber-600 hover:bg-amber-700 disabled:opacity-40 text-white font-bold text-sm rounded-lg cursor-pointer"
           >
             Verify Scan
           </button>
@@ -316,11 +365,16 @@ export default function AuditPage({ networkInfo, printerSettings = {} }) {
           <div className="bg-white p-4 rounded-xl border border-stone-200 shadow-xs space-y-2">
             <div className="flex justify-between text-xs font-bold">
               <span>Audit Progress ({pct}%)</span>
-              <span>{summary.totalScanned} / {summary.totalExpected} Verified</span>
+              <span>{summary.totalScanned} / {summary.totalExpected} items found</span>
             </div>
             <div className="w-full h-3 bg-stone-100 rounded-full overflow-hidden">
               <div className="h-full bg-emerald-600 transition-all" style={{ width: `${pct}%` }} />
             </div>
+            {hasLots && (
+              <div className="text-[11px] text-stone-600">
+                Pieces counted (lots included): <strong>{summary.foundPieces} / {summary.expectedPieces}</strong>
+              </div>
+            )}
             <div className="flex flex-wrap gap-1.5 pt-1">
               {Object.entries(summary.staffCounts || {}).map(([st, cnt]) => (
                 <span key={st} className="px-2 py-0.5 bg-amber-50 border border-amber-200 rounded text-[11px] font-semibold text-amber-900">
@@ -331,7 +385,7 @@ export default function AuditPage({ networkInfo, printerSettings = {} }) {
           </div>
 
           <div className="lg:col-span-2 bg-white p-4 rounded-xl border border-stone-200 shadow-xs">
-            <div className="text-xs font-bold text-stone-700 mb-2">Tray-Wise Live Progress</div>
+            <div className="text-xs font-bold text-stone-700 mb-2">Tray-Wise Progress</div>
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
               {summary.trayStats.map(ts => (
                 <button
@@ -372,6 +426,14 @@ export default function AuditPage({ networkInfo, printerSettings = {} }) {
 
           <div className="flex items-center gap-2">
             <button
+              onClick={() => downloadMissing(summary)}
+              disabled={!summary}
+              className="px-3 py-1.5 bg-stone-100 hover:bg-stone-200 text-stone-800 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer no-print disabled:opacity-40"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Missing List (.xlsx)
+            </button>
+            <button
               onClick={() => window.print()}
               title={`Routes to A4 Printer: ${printerSettings.a4_printer_name || 'A4 Laser / Inkjet'}`}
               className="px-3 py-1.5 bg-stone-100 hover:bg-stone-200 text-stone-800 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer no-print"
@@ -404,15 +466,18 @@ export default function AuditPage({ networkInfo, printerSettings = {} }) {
             </thead>
             <tbody className="divide-y divide-stone-100">
               {displayedList.map(item => {
-                const isMissing = !item.scan;
+                const done = item.pieces_found >= item.pieces_needed;
                 return (
-                  <tr key={item.id} className={isMissing ? 'bg-red-50/40' : 'bg-emerald-50/30'}>
+                  <tr key={item.id} className={done ? 'bg-emerald-50/30' : 'bg-red-50/40'}>
                     <td className="px-3 py-2">
                       <div className="flex items-center gap-2.5">
                         <ItemThumbnail item={item} />
                         <div>
                           <div className="font-mono font-bold text-sm text-stone-900">{item.item_code}</div>
-                          <div className="text-[10px] text-stone-500">{item.metal_type}</div>
+                          <div className="text-[10px] text-stone-500">
+                            {item.metal_type}
+                            {isLot(item) && <span className="ml-1 font-bold text-purple-800">Lot: {item.pieces_found} of {item.pieces_needed} pcs</span>}
+                          </div>
                         </div>
                       </div>
                     </td>
@@ -435,19 +500,21 @@ export default function AuditPage({ networkInfo, printerSettings = {} }) {
                       </select>
                     </td>
                     <td className="px-3 py-2 text-right no-print">
-                      {isMissing ? (
+                      {!done && canScan ? (
                         <button
                           onClick={() => handleScan(item.item_code, item.id, 'MANUAL_MARK_FOUND')}
                           className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg text-[11px] cursor-pointer"
                         >
                           <Check className="w-3.5 h-3.5" />
-                          Mark Found
+                          {isLot(item) ? 'Mark all found' : 'Mark Found'}
                         </button>
-                      ) : (
+                      ) : done ? (
                         <span className="inline-flex items-center gap-1 px-2 py-1 bg-emerald-100 text-emerald-800 rounded-lg font-bold text-[11px]">
                           <CheckCircle2 className="w-3.5 h-3.5" />
-                          Scanned ({item.scan.scanned_by})
+                          Scanned ({item.scan?.scanned_by})
                         </span>
+                      ) : (
+                        <span className="text-[11px] font-bold text-red-700">Missing</span>
                       )}
                     </td>
                   </tr>
@@ -456,7 +523,9 @@ export default function AuditPage({ networkInfo, printerSettings = {} }) {
               {displayedList.length === 0 && (
                 <tr>
                   <td colSpan={7} className="px-4 py-8 text-center text-stone-400">
-                    {showMissingOnly ? 'Zero missing items! All items in scope are verified.' : 'No items in selected tray/category.'}
+                    {!activeSession
+                      ? 'No audit yet. Start one above.'
+                      : showMissingOnly ? 'Nothing missing. All items in scope are found.' : 'No items in the selected tray/category.'}
                   </td>
                 </tr>
               )}
@@ -464,6 +533,104 @@ export default function AuditPage({ networkInfo, printerSettings = {} }) {
           </table>
         </div>
       </div>
+
+      {/* Confirm before closing an audit */}
+      {confirmComplete && summary && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4 no-print">
+          <div className="bg-white rounded-xl shadow-2xl max-w-md w-full p-5 space-y-3">
+            <h3 className="font-bold text-stone-900">Complete "{summary.session.title}"?</h3>
+            <p className="text-sm text-stone-700">
+              {summary.totalScanned} of {summary.totalExpected} items found, <strong className="text-red-700">{summary.totalMissing} missing</strong>.
+              After completing, no more scans are accepted for this audit. The result stays available.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button onClick={() => setConfirmComplete(false)} className="px-4 py-2 text-sm text-stone-600 hover:bg-stone-100 rounded-lg cursor-pointer">
+                Keep scanning
+              </button>
+              <button
+                onClick={handleComplete}
+                disabled={completing}
+                className="px-4 py-2 text-sm font-semibold bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white rounded-lg cursor-pointer"
+              >
+                {completing ? 'Completing...' : 'Yes, complete audit'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Result of a completed audit */}
+      {result && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4 no-print">
+          <div className="bg-white rounded-xl shadow-2xl max-w-lg w-full overflow-hidden max-h-[90vh] flex flex-col">
+            <div className="px-5 py-3 bg-emerald-800 text-white flex items-center justify-between">
+              <div>
+                <h3 className="font-bold text-sm">Audit result · {result.session.title}</h3>
+                <p className="text-xs text-emerald-100">
+                  Completed {result.session.completed_at ? new Date(result.session.completed_at).toLocaleString() : ''}
+                  {result.session.completed_by ? ` by ${result.session.completed_by}` : ''}
+                </p>
+              </div>
+              <button onClick={() => setResult(null)} className="p-1 rounded-lg hover:bg-emerald-700 cursor-pointer"><X className="w-5 h-5" /></button>
+            </div>
+            <div className="p-5 space-y-4 overflow-y-auto">
+              <div className="grid grid-cols-3 gap-2 text-center">
+                <div className="p-3 rounded-lg bg-stone-50 border border-stone-200">
+                  <div className="text-[11px] text-stone-500">Expected</div>
+                  <div className="text-xl font-bold">{result.totalExpected}</div>
+                </div>
+                <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200">
+                  <div className="text-[11px] text-emerald-700">Found</div>
+                  <div className="text-xl font-bold text-emerald-800">{result.totalScanned}</div>
+                </div>
+                <div className="p-3 rounded-lg bg-red-50 border border-red-200">
+                  <div className="text-[11px] text-red-700">Missing</div>
+                  <div className="text-xl font-bold text-red-700">{result.totalMissing}</div>
+                </div>
+              </div>
+              {result.expectedPieces !== result.totalExpected && (
+                <div className="text-xs text-stone-700">Pieces counted (lots included): <strong>{result.foundPieces} / {result.expectedPieces}</strong></div>
+              )}
+              <div>
+                <div className="text-xs font-bold text-stone-700 mb-1">Scanned by each person</div>
+                {Object.keys(result.staffCounts || {}).length ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    {Object.entries(result.staffCounts).map(([st, cnt]) => (
+                      <span key={st} className="px-2 py-0.5 bg-amber-50 border border-amber-200 rounded text-[11px] font-semibold text-amber-900">{st}: {cnt}</span>
+                    ))}
+                  </div>
+                ) : <div className="text-xs text-stone-500">Nothing was scanned.</div>}
+              </div>
+              {result.missing.length > 0 && (
+                <div>
+                  <div className="text-xs font-bold text-stone-700 mb-1">Missing items</div>
+                  <div className="max-h-48 overflow-y-auto border border-stone-200 rounded-lg text-xs divide-y divide-stone-100">
+                    {result.missing.map(m => (
+                      <div key={m.id} className="px-2.5 py-1.5 flex justify-between gap-2">
+                        <span><span className="font-mono font-bold">{m.item_code}</span> · {m.item_name}</span>
+                        <span className="text-stone-500 whitespace-nowrap">
+                          {m.tray_location}{isLot(m) ? ` · ${m.pieces_found}/${m.pieces_needed} pcs` : ''}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+            <div className="px-5 py-3 border-t border-stone-200 flex justify-end gap-2">
+              {result.missing.length > 0 && (
+                <button
+                  onClick={() => downloadMissing(result)}
+                  className="px-4 py-2 text-sm font-semibold bg-stone-900 hover:bg-stone-800 text-white rounded-lg flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Download className="w-4 h-4" /> Download missing list
+                </button>
+              )}
+              <button onClick={() => setResult(null)} className="px-4 py-2 text-sm text-stone-600 hover:bg-stone-100 rounded-lg cursor-pointer">Close</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

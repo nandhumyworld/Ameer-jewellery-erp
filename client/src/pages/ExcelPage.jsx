@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import * as XLSX from 'xlsx';
-import { Upload, Download, FileSpreadsheet, CheckCircle2, AlertCircle } from 'lucide-react';
+import { Upload, Download, FileSpreadsheet, CheckCircle2, AlertCircle, RefreshCw } from 'lucide-react';
 import { api } from '../lib/api';
 import { todayLocal } from '../lib/shop';
 import { exportSheetsToExcel } from '../lib/format';
@@ -28,7 +28,182 @@ const TARGET_FIELDS = [
 // Columns read as displayed text so leading zeros survive (e.g. "00123", "P050").
 const TEXT_FIELDS = ['item_code', 'legacy_barcode', 'legacy_id', 'purity', 'added_on'];
 
-export default function ExcelPage() {
+// Columns the "Update existing items" upload understands (same names as "Export for editing").
+const UPDATE_KEYS = ['item_code', 'row_version', 'item_name', 'category', 'metal_type', 'purity', 'gross_wt', 'stone_wt',
+  'va_percent', 'making_charge', 'fixed_price', 'huid', 'tray_location', 'status', 'quantity', 'lot_check'];
+const UPDATE_TEXT_KEYS = ['item_code', 'purity', 'huid', 'item_name', 'category', 'metal_type', 'tray_location', 'status', 'lot_check'];
+const RESULT_STYLE = {
+  WILL_CHANGE: ['Will change', 'text-amber-800 bg-amber-50'],
+  UPDATED: ['Updated', 'text-emerald-800 bg-emerald-50'],
+  NO_CHANGE: ['No change', 'text-stone-500'],
+  NOT_FOUND: ['Tag not in system', 'text-red-700 bg-red-50'],
+  LOCKED: ['Locked', 'text-red-700 bg-red-50'],
+  STALE: ['Changed since export', 'text-purple-800 bg-purple-50'],
+  ERROR: ['Rejected', 'text-red-700 bg-red-50']
+};
+
+function UpdateExistingItems() {
+  const [fileName, setFileName] = useState('');
+  const [rows, setRows] = useState([]);
+  const [preview, setPreview] = useState(null);
+  const [done, setDone] = useState(null);
+  const [showAll, setShowAll] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const handleFile = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setError('');
+    setPreview(null);
+    setDone(null);
+    setFileName(file.name);
+    const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' });
+    const sheet = wb.Sheets[wb.SheetNames.includes('Edit_Stock') ? 'Edit_Stock' : wb.SheetNames[0]];
+    const raw = XLSX.utils.sheet_to_json(sheet, { defval: '' });
+    const text = XLSX.utils.sheet_to_json(sheet, { defval: '', raw: false });
+    if (!raw.length) {
+      setError('The file has no rows.');
+      return;
+    }
+    const headers = Object.keys(raw[0]);
+    if (!headers.includes('item_code') || !headers.includes('row_version')) {
+      setError('This is not an "Export for editing" file: the item_code and row_version columns are missing. Export from the Stock page first.');
+      return;
+    }
+    const keys = UPDATE_KEYS.filter(k => headers.includes(k));
+    const parsed = raw.map((r, i) => {
+      const out = { _rowNum: i + 2 };
+      for (const k of keys) out[k] = UPDATE_TEXT_KEYS.includes(k) ? String(text[i]?.[k] ?? r[k]).trim() : r[k];
+      return out;
+    });
+    setRows(parsed);
+    setBusy(true);
+    try {
+      setPreview(await api.post('/api/excel/update', { rows: parsed, dryRun: true }));
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleConfirm = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      const res = await api.post('/api/excel/update', { rows, dryRun: false });
+      setDone(res);
+      setPreview(null);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const report = done || preview;
+  const shown = report ? report.rows.filter(r => showAll || r.result !== 'NO_CHANGE') : [];
+  const downloadReport = () => {
+    exportSheetsToExcel([{
+      name: 'Update_Report',
+      rows: report.rows.map(r => ({
+        Row: r.row,
+        Tag: r.item_code,
+        Result: (RESULT_STYLE[r.result] || [r.result])[0],
+        Details: r.reason || (r.changes || []).map(c => `${c.label}: ${c.from || '(blank)'} -> ${c.to || '(blank)'}`).join('; ')
+      }))
+    }], `Ameer_Stock_Update_Report_${todayLocal()}.xlsx`);
+  };
+
+  return (
+    <div className="bg-white p-5 rounded-xl border border-stone-200 shadow-xs space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-200 pb-3">
+        <div>
+          <h3 className="font-bold text-sm text-stone-900 flex items-center gap-2"><RefreshCw className="w-4 h-4 text-amber-700" /> Update existing items from Excel</h3>
+          <p className="text-xs text-stone-500">
+            Stock page → filter → <strong>Export for editing</strong> → change cells in Excel → upload here. You see every change before it is saved.
+            Tags not in the system are never created, and items are never removed.
+          </p>
+        </div>
+        <label className="px-4 py-2 bg-stone-900 hover:bg-stone-800 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer">
+          <Upload className="w-3.5 h-3.5" /> {busy ? 'Checking...' : 'Choose edited file'}
+          <input type="file" accept=".xlsx,.xls" onChange={handleFile} className="hidden" disabled={busy} />
+        </label>
+      </div>
+
+      {error && <div className="px-3 py-2 bg-red-50 border border-red-200 text-red-700 text-xs rounded-lg font-medium">{error}</div>}
+
+      {report && (
+        <div className="space-y-3">
+          <div className={`p-3 rounded-lg border text-xs flex flex-wrap items-center justify-between gap-2 ${done ? 'bg-emerald-50 border-emerald-200' : 'bg-amber-50 border-amber-200'}`}>
+            <div className="space-x-3">
+              <strong>{done ? 'Saved' : 'Preview'} · {fileName}</strong>
+              <span>{done ? 'Updated' : 'Will change'}: <strong>{report.counts.changed}</strong></span>
+              <span>No change: {report.counts.unchanged}</span>
+              <span className="text-purple-800">Changed since export: {report.counts.stale}</span>
+              <span className="text-red-700">Not found: {report.counts.notFound} · Locked: {report.counts.locked} · Rejected: {report.counts.errors}</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <label className="flex items-center gap-1 cursor-pointer"><input type="checkbox" checked={showAll} onChange={e => setShowAll(e.target.checked)} /> Show unchanged rows</label>
+              <button onClick={downloadReport} className="px-2.5 py-1 bg-white border border-stone-300 rounded font-semibold cursor-pointer">Download report</button>
+              {!done && (
+                <button
+                  onClick={handleConfirm}
+                  disabled={busy || report.counts.changed === 0}
+                  className="px-4 py-1.5 bg-amber-600 hover:bg-amber-700 disabled:opacity-40 text-white font-bold rounded-lg cursor-pointer"
+                >
+                  {busy ? 'Saving...' : `Save ${report.counts.changed} changed item(s)`}
+                </button>
+              )}
+            </div>
+          </div>
+          {!done && report.counts.changed > 0 && (
+            <p className="text-[11px] text-stone-500">Only the cells shown below are saved. Rows marked in red or purple are skipped; fix them and upload again.</p>
+          )}
+          <div className="max-h-96 overflow-y-auto border border-stone-200 rounded-lg">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-stone-50 text-stone-500 border-b sticky top-0">
+                <tr>
+                  <th className="px-3 py-2">Row</th>
+                  <th className="px-3 py-2">Tag</th>
+                  <th className="px-3 py-2">Result</th>
+                  <th className="px-3 py-2">Changes / reason</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-stone-100">
+                {shown.map(r => {
+                  const [txt, cls] = RESULT_STYLE[r.result] || [r.result, ''];
+                  return (
+                    <tr key={`${r.row}-${r.item_code}`}>
+                      <td className="px-3 py-1.5 text-stone-500">{r.row}</td>
+                      <td className="px-3 py-1.5 font-mono font-bold">{r.item_code}</td>
+                      <td className="px-3 py-1.5"><span className={`px-1.5 py-0.5 rounded font-semibold ${cls}`}>{txt}</span></td>
+                      <td className="px-3 py-1.5">
+                        {r.reason || (r.changes || []).map(c => (
+                          <span key={c.field} className="mr-3 inline-block">
+                            {c.label}: <span className="line-through text-stone-400">{c.from || '(blank)'}</span> → <strong>{c.to || '(blank)'}</strong>
+                          </span>
+                        ))}
+                      </td>
+                    </tr>
+                  );
+                })}
+                {!shown.length && (
+                  <tr><td colSpan={4} className="px-3 py-6 text-center text-stone-400">Nothing changed in this file.</td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function ExcelPage({ user }) {
+  const canEdit = user?.role === 'ADMIN' || (user?.features || []).includes('STOCK_EDIT');
   const [rawHeaders, setRawHeaders] = useState([]);
   const [rawRows, setRawRows] = useState([]);
   const [mapping, setMapping] = useState({});
@@ -188,11 +363,13 @@ export default function ExcelPage() {
         </div>
       </div>
 
+      {canEdit && <UpdateExistingItems />}
+
       {/* Unified Excel Import */}
       <div className="bg-white p-5 rounded-xl border border-stone-200 shadow-xs space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-200 pb-3">
           <div>
-            <h3 className="font-bold text-sm text-stone-900">Import Stock from Excel (.xlsx / .csv)</h3>
+            <h3 className="font-bold text-sm text-stone-900">Import NEW Stock from Excel (.xlsx / .csv)</h3>
             <p className="text-xs text-stone-500">Upload your spreadsheet, verify column mapping, preview validation, and import.</p>
           </div>
           <div className="flex items-center gap-2">

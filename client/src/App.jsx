@@ -258,7 +258,7 @@ function Shell({ user, appEnv, onLogout, showChangePassword, setShowChangePasswo
         )}
         {!showChangePassword && <>
         {activeTab === 'BILLING' && <BillingPage settings={settings} printerSettings={printerSettings} />}
-        {activeTab === 'STOCK' && <StockPage tagSettings={tagSettings} printerSettings={printerSettings} />}
+        {activeTab === 'STOCK' && <StockPage tagSettings={tagSettings} printerSettings={printerSettings} user={user} />}
         {activeTab === 'TAG_DESIGNER' && (
           <TagDesignerPage tagSettings={tagSettings} printerSettings={printerSettings} onSaved={ts => setTagSettings(ts)} />
         )}
@@ -266,11 +266,11 @@ function Shell({ user, appEnv, onLogout, showChangePassword, setShowChangePasswo
           <PrinterSettingsPage printerSettings={printerSettings} tagSettings={tagSettings} onSaved={ps => setPrinterSettings(ps)} />
         )}
         {activeTab === 'AUDIT' && (
-          <AuditPage networkInfo={{ ...networkInfo, urls: lanUrl ? [lanUrl] : [] }} printerSettings={printerSettings} />
+          <AuditPage user={user} printerSettings={printerSettings} />
         )}
         {activeTab === 'CLOSING' && <ClosingPage />}
         {activeTab === 'LEDGERS' && <LedgersPage />}
-        {activeTab === 'EXCEL' && <ExcelPage />}
+        {activeTab === 'EXCEL' && <ExcelPage user={user} />}
         {activeTab === 'RETIRE' && <AdminDeletePage user={user} />}
         {activeTab === 'USERS' && <UsersPage currentUser={user} />}
         </>}

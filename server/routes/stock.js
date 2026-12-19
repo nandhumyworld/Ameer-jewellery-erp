@@ -1,5 +1,7 @@
 const express = require('express');
 const { db } = require('../db');
+const { requireFeature } = require('../auth');
+const { planEdit, applyEdit, EditError } = require('../stockEdit');
 
 const router = express.Router();
 
@@ -198,16 +200,18 @@ router.get('/next-code', async (req, res) => {
 router.get('/filters', async (req, res) => {
   const trays = (await db.all(`SELECT DISTINCT tray_location FROM stock_items WHERE ${ACTIVE} ORDER BY tray_location`)).map(r => r.tray_location);
   const categories = (await db.all(`SELECT DISTINCT category FROM stock_items WHERE ${ACTIVE} ORDER BY category`)).map(r => r.category);
+  const purities = (await db.all(`SELECT DISTINCT purity FROM stock_items WHERE ${ACTIVE} AND purity <> '' ORDER BY purity`)).map(r => r.purity);
   const summary = await db.one(`
     SELECT
       COUNT(*) AS total_items,
       COALESCE(SUM(CASE WHEN status = 'AVAILABLE' THEN 1 ELSE 0 END), 0) AS available_items,
       COALESCE(SUM(CASE WHEN status = 'SOLD' THEN 1 ELSE 0 END), 0) AS sold_items,
       ROUND(COALESCE(SUM(CASE WHEN status = 'AVAILABLE' AND metal_type LIKE 'Gold%' THEN net_wt ELSE 0 END), 0), 3) AS available_gold_wt,
-      ROUND(COALESCE(SUM(CASE WHEN status = 'AVAILABLE' AND metal_type = 'Silver' THEN net_wt ELSE 0 END), 0), 3) AS available_silver_wt
+      ROUND(COALESCE(SUM(CASE WHEN status = 'AVAILABLE' AND metal_type = 'Silver' THEN net_wt ELSE 0 END), 0), 3) AS available_silver_wt,
+      COALESCE(SUM(CASE WHEN lot_check <> '' THEN 1 ELSE 0 END), 0) AS needs_check
     FROM stock_items WHERE ${ACTIVE}
   `);
-  res.json({ trays, categories, summary });
+  res.json({ trays, categories, purities, summary });
 });
 
 router.get('/by-code/:code', async (req, res) => {
@@ -218,7 +222,8 @@ router.get('/by-code/:code', async (req, res) => {
   res.json(item);
 });
 
-router.get('/', async (req, res) => {
+// Shared list filters for the Stock page list and the "export for editing" download.
+function buildStockWhere(q) {
   const {
     search = '',
     metal_type = 'ALL',
@@ -226,17 +231,15 @@ router.get('/', async (req, res) => {
     tray_location = 'ALL',
     status = 'AVAILABLE',
     stock_type = 'ALL',
-    page = '1',
-    limit = '50'
-  } = req.query;
-
+    purity = 'ALL'
+  } = q;
   const where = [ACTIVE];
   const params = [];
 
   if (String(search).trim()) {
-    const q = `%${String(search).trim()}%`;
+    const s = `%${String(search).trim()}%`;
     where.push(`(item_code ILIKE ? OR item_name ILIKE ? OR huid ILIKE ? OR tray_location ILIKE ?)`);
-    params.push(q, q, q, q);
+    params.push(s, s, s, s);
   }
   if (metal_type === 'Gold') {
     where.push(`metal_type LIKE 'Gold%'`);
@@ -254,7 +257,9 @@ router.get('/', async (req, res) => {
     where.push(`tray_location = ?`);
     params.push(tray_location);
   }
-  if (status !== 'ALL') {
+  if (status === 'NEEDS_CHECK') {
+    where.push(`lot_check <> ''`);
+  } else if (status !== 'ALL') {
     where.push(`status = ?`);
     params.push(status);
   }
@@ -262,8 +267,16 @@ router.get('/', async (req, res) => {
     where.push(`stock_type = ?`);
     params.push(stock_type);
   }
+  if (purity !== 'ALL') {
+    where.push(`purity = ?`);
+    params.push(String(purity));
+  }
+  return { whereSql: `WHERE ${where.join(' AND ')}`, params };
+}
 
-  const whereSql = `WHERE ${where.join(' AND ')}`;
+router.get('/', async (req, res) => {
+  const { page = '1', limit = '50' } = req.query;
+  const { whereSql, params } = buildStockWhere(req.query);
   const pageNum = Math.max(1, parseInt(page, 10) || 1);
   const limitNum = Math.min(500, Math.max(1, parseInt(limit, 10) || 50));
   const offset = (pageNum - 1) * limitNum;
@@ -291,6 +304,19 @@ router.get('/', async (req, res) => {
     limit: limitNum,
     totalPages: Math.max(1, Math.ceil(agg.c / limitNum))
   });
+});
+
+// Rows for the "export for editing" Excel file: the Stock page filters, without sold items.
+// The tag number is the key and row_version tells the upload whether the item changed since.
+router.get('/export-for-edit', requireFeature('STOCK_EDIT'), async (req, res) => {
+  const { whereSql, params } = buildStockWhere(req.query);
+  const rows = await db.all(
+    `SELECT item_code, row_version, item_name, category, metal_type, purity, gross_wt, stone_wt, net_wt,
+            va_percent, making_charge, fixed_price, huid, tray_location, status, stock_type, quantity
+       FROM stock_items ${whereSql} AND status <> 'SOLD' ORDER BY item_code`,
+    params
+  );
+  res.json({ rows });
 });
 
 router.post('/', async (req, res) => {
@@ -383,51 +409,103 @@ router.post('/', async (req, res) => {
   }
 });
 
-router.patch('/:id', async (req, res) => {
+// Several pieces of one design in one go: each piece gets its own next free tag and exact weight.
+router.post('/batch', async (req, res) => {
+  const b = req.body || {};
+  const pieces = Array.isArray(b.pieces) ? b.pieces : [];
+  if (!pieces.length) return res.status(400).json({ error: 'Enter at least one piece' });
+  if (pieces.length > 200) return res.status(400).json({ error: 'At most 200 pieces at a time' });
+  const baseName = String(b.item_name || '').trim();
+  const cat = await findCategory(db, b.category);
+  if (!cat) return res.status(400).json({ error: `Unknown category "${b.category || ''}". Add it under Categories first.` });
+
+  const rows = [];
+  for (let i = 0; i < pieces.length; i++) {
+    const p = pieces[i] || {};
+    const name = String(p.item_name || baseName).trim();
+    const gross = Number(parseFloat(p.gross_wt));
+    const stone = Number(parseFloat(p.stone_wt) || 0);
+    const fixedPrice = optionalMoney(p.fixed_price ?? b.fixed_price);
+    if (!name) return res.status(400).json({ error: `Piece ${i + 1}: Item Name is required` });
+    if (fixedPrice === null && !(gross > 0)) return res.status(400).json({ error: `Piece ${i + 1}: Gross Weight must be greater than 0` });
+    if (stone < 0 || (gross > 0 && stone > gross)) return res.status(400).json({ error: `Piece ${i + 1}: Stone weight can't be more than gross weight` });
+    const g = gross > 0 ? Number(gross.toFixed(3)) : 0;
+    rows.push({ name, gross: g, stone: Number(stone.toFixed(3)), net: Number(Math.max(0, g - stone).toFixed(3)), fixedPrice });
+  }
+
+  try {
+    const created = await db.tx(async t => {
+      const out = [];
+      for (const r of rows) {
+        const code = await allocateNextCode(t, cat);
+        out.push(await t.one(
+          `INSERT INTO stock_items (
+             item_code, stock_type, metal_type, category, category_prefix, item_name,
+             gross_wt, stone_wt, net_wt, quantity, va_percent, making_charge,
+             huid, tray_location, status, photo_url, created_by, purity, fixed_price
+           ) VALUES (?, 'RETAIL', ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, '', ?, 'AVAILABLE', '', ?, ?, ?)
+           RETURNING *`,
+          [
+            code,
+            String(b.metal_type || cat.metal_type).trim(),
+            cat.name,
+            (code.match(TAG_RE) || [])[1] || cat.prefix,
+            r.name, r.gross, r.stone, r.net,
+            Number(parseFloat(b.va_percent) || 0),
+            Number(parseFloat(b.making_charge) || 0),
+            String(b.tray_location || 'MAIN STORE').trim().toUpperCase(),
+            req.user.username,
+            String(b.purity ?? '').trim(),
+            r.fixedPrice
+          ]
+        ));
+      }
+      return out;
+    });
+    const fresh = await db.one(`SELECT * FROM stock_categories WHERE id = ?`, [cat.id]);
+    res.status(201).json({ items: created, nextCode: await previewNextCode(fresh) });
+  } catch (err) {
+    if (err.status) return res.status(err.status).json({ error: err.message });
+    throw err;
+  }
+});
+
+// Edit an item. The tag number is locked; sold and retired items can't be changed.
+// Every changed field is written to the item's history. Send row_version to refuse
+// the save if someone else changed the item since it was opened.
+router.patch('/:id', requireFeature('STOCK_EDIT'), async (req, res) => {
   const id = parseInt(req.params.id, 10);
-  const existing = await db.one(`SELECT * FROM stock_items WHERE id = ?`, [id]);
-  if (!existing) return res.status(404).json({ error: 'Item not found' });
-  if (existing.retired_at) return res.status(400).json({ error: `Item ${existing.item_code} is retired and cannot be edited` });
-
-  const gross = req.body.gross_wt !== undefined ? parseFloat(req.body.gross_wt) : existing.gross_wt;
-  const stone = req.body.stone_wt !== undefined ? parseFloat(req.body.stone_wt) : existing.stone_wt;
-  const net = Number(Math.max(0, gross - stone).toFixed(3));
-  if (req.body.status !== undefined && !STATUSES.includes(req.body.status)) {
-    return res.status(400).json({ error: `Unknown status "${req.body.status}"` });
+  const patch = { ...(req.body || {}) };
+  const expectVersion = patch.row_version;
+  delete patch.row_version;
+  try {
+    const result = await db.tx(async t => {
+      const existing = await t.one(`SELECT * FROM stock_items WHERE id = ? FOR UPDATE`, [id]);
+      if (!existing) throw new EditError('Item not found', 404);
+      if (expectVersion !== undefined && expectVersion !== null && Number(expectVersion) !== Number(existing.row_version)) {
+        throw new EditError(`${existing.item_code} was changed by someone else just now. Close and open it again.`, 409);
+      }
+      const plan = await planEdit(existing, patch, name => findCategory(t, name));
+      const item = await applyEdit(t, existing, plan, req.user.username, 'EDIT');
+      return { item, changes: plan.changes };
+    });
+    res.json(result);
+  } catch (err) {
+    if (err instanceof EditError) return res.status(err.status).json({ error: err.message });
+    throw err;
   }
-  let category = existing.category;
-  if (req.body.category !== undefined) {
-    const cat = await findCategory(db, req.body.category);
-    if (!cat) return res.status(400).json({ error: `Unknown category "${req.body.category}"` });
-    category = cat.name;
-  }
+});
 
-  const updated = await db.one(
-    `UPDATE stock_items SET
-       item_name = ?, metal_type = ?, category = ?, gross_wt = ?, stone_wt = ?, net_wt = ?,
-       quantity = ?, va_percent = ?, making_charge = ?, huid = ?, tray_location = ?, status = ?, photo_url = ?,
-       purity = ?, fixed_price = ?
-     WHERE id = ? RETURNING *`,
-    [
-      req.body.item_name ?? existing.item_name,
-      req.body.metal_type ?? existing.metal_type,
-      category,
-      gross,
-      stone,
-      net,
-      req.body.quantity !== undefined ? parseInt(req.body.quantity, 10) : existing.quantity,
-      req.body.va_percent !== undefined ? parseFloat(req.body.va_percent) : existing.va_percent,
-      req.body.making_charge !== undefined ? parseFloat(req.body.making_charge) : existing.making_charge,
-      req.body.huid !== undefined ? String(req.body.huid).toUpperCase() : existing.huid,
-      req.body.tray_location !== undefined ? String(req.body.tray_location).toUpperCase() : existing.tray_location,
-      req.body.status ?? existing.status,
-      req.body.photo_url ?? existing.photo_url,
-      req.body.purity !== undefined ? String(req.body.purity ?? '').trim() : existing.purity,
-      req.body.fixed_price !== undefined ? optionalMoney(req.body.fixed_price) : existing.fixed_price,
-      id
-    ]
+router.get('/:id/history', requireFeature('STOCK_EDIT'), async (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  const item = await db.one(`SELECT id, item_code, item_name, created_at, created_by FROM stock_items WHERE id = ?`, [id]);
+  if (!item) return res.status(404).json({ error: 'Item not found' });
+  const history = await db.all(
+    `SELECT field, old_value, new_value, source, changed_by, changed_at
+       FROM stock_item_history WHERE stock_item_id = ? ORDER BY id DESC LIMIT 500`,
+    [id]
   );
-  res.json(updated);
+  res.json({ item, history });
 });
 
 module.exports = router;

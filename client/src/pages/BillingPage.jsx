@@ -130,18 +130,29 @@ export default function BillingPage({ settings, printerSettings }) {
       setMsg({ type: 'error', text: `${item.item_code} is already SOLD OUT!` });
       return;
     }
-    if (item.stock_type === 'RETAIL' && cart.some(c => c.stock_item_id === item.id)) {
-      setMsg({ type: 'error', text: `${item.item_code} is already in the cart.` });
+    if (cart.some(c => c.stock_item_id === item.id)) {
+      setMsg({
+        type: 'error',
+        text: item.stock_type === 'BULK'
+          ? `${item.item_code} is already in the cart. Change its quantity there.`
+          : `${item.item_code} is already in the cart.`
+      });
+      return;
+    }
+    const isLot = item.stock_type === 'BULK';
+    if (isLot && !(Number(item.quantity) > 0)) {
+      setMsg({ type: 'error', text: `Lot ${item.item_code} has no pieces left. Check the lot on the Stock page.` });
       return;
     }
     const rate = getRateForMetal(item.metal_type, settings);
-    const qty = item.stock_type === 'BULK' ? 1 : 1;
-    const nWt = item.stock_type === 'BULK' && item.quantity > 1
-      ? Number((item.net_wt / item.quantity).toFixed(3))
-      : item.net_wt;
-    const gWt = item.stock_type === 'BULK' && item.quantity > 1
-      ? Number((item.gross_wt / item.quantity).toFixed(3))
-      : item.gross_wt;
+    const qty = 1;
+    // A lot starts at one piece of average weight; the actual weight can be typed in the cart.
+    const lotQty = Math.max(1, Number(item.quantity) || 1);
+    const avgGross = Number((Number(item.gross_wt) / lotQty).toFixed(3));
+    const avgNet = Number((Number(item.net_wt) / lotQty).toFixed(3));
+    const avgStone = Number((Number(item.stone_wt) / lotQty).toFixed(3));
+    const nWt = isLot ? avgNet : item.net_wt;
+    const gWt = isLot ? avgGross : item.gross_wt;
 
     // Fixed-price items (e.g. 92.50 rings) are billed at their price tag, not weight x rate.
     const fixed_price = Number(item.fixed_price) > 0 ? Number(item.fixed_price) : null;
@@ -158,8 +169,11 @@ export default function BillingPage({ settings, printerSettings }) {
         metal_type: item.metal_type,
         category: item.category,
         gross_wt: gWt,
-        stone_wt: item.stone_wt,
+        stone_wt: isLot ? avgStone : item.stone_wt,
         net_wt: nWt,
+        avg_gross: avgGross,
+        avg_net: avgNet,
+        avg_stone: avgStone,
         quantity: qty,
         rate_per_gram: rate,
         va_percent: item.va_percent,
@@ -196,8 +210,24 @@ export default function BillingPage({ settings, printerSettings }) {
       prev.map((it, i) => {
         if (i !== idx) return it;
         const next = { ...it, ...patch };
+        if (next.stock_type === 'BULK') {
+          if ('quantity' in patch) {
+            // New piece count: start from the average weight; type the real weight after.
+            const q = Math.min(Math.max(1, parseInt(patch.quantity, 10) || 1), Number(it.max_qty) || 1);
+            next.quantity = q;
+            const per = k => (it[`avg_${k}`] ?? (Number(it[`${k}_wt`]) || 0) / (Number(it.quantity) || 1));
+            next.gross_wt = Number((per('gross') * q).toFixed(3));
+            next.net_wt = Number((per('net') * q).toFixed(3));
+            next.stone_wt = Number((per('stone') * q).toFixed(3));
+          } else if ('gross_wt' in patch) {
+            next.net_wt = Number(Math.max(0, (Number(patch.gross_wt) || 0) - (Number(it.stone_wt) || 0)).toFixed(3));
+          } else if ('net_wt' in patch) {
+            next.gross_wt = Number(((Number(patch.net_wt) || 0) + (Number(it.stone_wt) || 0)).toFixed(3));
+          }
+        }
+        const pieces = next.stock_type === 'BULK' ? Number(next.quantity) || 1 : 1;
         next.line_total = next.fixed_price != null
-          ? Number((Number(next.fixed_price) || 0).toFixed(2))
+          ? Number(((Number(next.fixed_price) || 0) * pieces).toFixed(2))
           : computeLineTotal(next.net_wt, next.rate_per_gram, next.va_percent, next.making_charge);
         return next;
       })
@@ -464,8 +494,35 @@ export default function BillingPage({ settings, printerSettings }) {
                           </div>
                           <div className="text-[10px] text-stone-500">
                             {it.metal_type} · G:{Number(it.gross_wt).toFixed(3)}g {it.huid ? `· HUID:${it.huid}` : ''}
-                            {it.stock_type === 'BULK' && ` · Qty: ${it.quantity}`}
                           </div>
+                          {it.stock_type === 'BULK' && (
+                            <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-purple-900">
+                              <label className="flex items-center gap-1">
+                                Pieces
+                                <input
+                                  type="number"
+                                  min="1"
+                                  max={it.max_qty}
+                                  value={it.quantity}
+                                  onChange={e => updateCartItem(idx, { quantity: e.target.value })}
+                                  className="w-14 px-1 py-0.5 text-right border border-purple-300 rounded font-bold"
+                                />
+                                <span className="text-stone-500">of {it.max_qty}</span>
+                              </label>
+                              <label className="flex items-center gap-1">
+                                Gross (weighed)
+                                <input
+                                  type="number"
+                                  step="0.001"
+                                  min="0"
+                                  value={it.gross_wt}
+                                  onChange={e => updateCartItem(idx, { gross_wt: parseFloat(e.target.value) || 0 })}
+                                  className="w-20 px-1 py-0.5 text-right border border-purple-300 rounded font-bold"
+                                />
+                                g
+                              </label>
+                            </div>
+                          )}
                         </td>
                         <td className="px-2 py-2 text-right">
                           <input
@@ -504,7 +561,9 @@ export default function BillingPage({ settings, printerSettings }) {
                         <td className="px-3 py-2 text-right font-bold text-stone-900">
                           {it.fixed_price != null ? (
                             <div className="flex flex-col items-end gap-0.5">
-                              <span className="text-[10px] font-semibold text-emerald-700">Fixed price</span>
+                              <span className="text-[10px] font-semibold text-emerald-700">
+                                Fixed price{it.stock_type === 'BULK' && it.quantity > 1 ? ` × ${it.quantity} = ${formatINR(it.line_total)}` : ''}
+                              </span>
                               <input
                                 type="number"
                                 step="1"

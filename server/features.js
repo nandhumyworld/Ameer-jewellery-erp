@@ -2,7 +2,8 @@
 // ADMIN always has every feature plus user management (not switchable).
 const FEATURES = [
   { key: 'BILLING', label: 'Billing & POS' },
-  { key: 'STOCK', label: 'Stock & Tag Print (add / edit items)' },
+  { key: 'STOCK', label: 'Stock & Tag Print (add items, print tags)' },
+  { key: 'STOCK_EDIT', label: 'Edit Existing Items (form & Excel update)' },
   { key: 'AUDIT', label: 'Staff Audit' },
   { key: 'TAG_DESIGNER', label: 'Tag Designer' },
   { key: 'PRINTERS', label: 'Printer Settings' },

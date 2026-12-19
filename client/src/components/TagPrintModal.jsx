@@ -1,8 +1,21 @@
+import { useEffect, useState } from 'react';
 import { Printer, X } from 'lucide-react';
 import TagPreviewCard from './TagPreviewCard';
 
-export default function TagPrintModal({ item, tagSettings, printerSettings = {}, onClose }) {
-  if (!item) return null;
+// Prints one tag, several copies of one tag (a bulk lot: one per piece), or a list of tags
+// (several pieces added in one go). Each label is its own printed page.
+export default function TagPrintModal({ item, items, tagSettings, printerSettings = {}, onClose }) {
+  const list = items && items.length ? items : item ? [item] : [];
+  const single = list.length === 1 ? list[0] : null;
+  const defaultCopies = single && single.stock_type === 'BULK' ? Math.max(1, Number(single.quantity) || 1) : 1;
+  const [copies, setCopies] = useState(defaultCopies);
+  useEffect(() => setCopies(defaultCopies), [single?.id, defaultCopies]);
+
+  if (!list.length) return null;
+  const first = list[0];
+  const labels = single
+    ? Array.from({ length: Math.min(500, Math.max(1, parseInt(copies, 10) || 1)) }, () => single)
+    : list;
 
   const t = tagSettings || {};
   const totalW = (Number(t.tag_width_mm) || 50) + (Number(t.tail_length_mm) ?? 30);
@@ -30,7 +43,9 @@ export default function TagPrintModal({ item, tagSettings, printerSettings = {},
           <div>
             <h3 className="font-bold text-sm tracking-wide">BARCODE LABEL READY ({barcodePrinter})</h3>
             <p className="text-xs text-amber-200/80">
-              {item.item_code} — {item.item_name} ({Number(item.net_wt).toFixed(3)} g)
+              {single
+                ? `${first.item_code} — ${first.item_name} (${Number(first.net_wt).toFixed(3)} g)`
+                : `${list.length} tags: ${list[0].item_code} … ${list[list.length - 1].item_code}`}
             </p>
           </div>
           <button onClick={onClose} className="p-1 rounded-lg hover:bg-amber-900 text-amber-200">
@@ -47,16 +62,38 @@ export default function TagPrintModal({ item, tagSettings, printerSettings = {},
             className="bg-white p-4 rounded-lg shadow-sm border border-stone-200 overflow-auto max-w-full"
             style={{ minHeight: `${totalH * 2.2 + 32}mm` }}
           >
-            <TagPreviewCard item={item} tagSettings={tagSettings} zoom={2.2} showGuides={true} />
+            <TagPreviewCard item={first} tagSettings={tagSettings} zoom={2.2} showGuides={true} />
           </div>
 
+          {single ? (
+            <label className="w-full flex items-center justify-between gap-2 text-xs bg-white p-3 rounded-lg border border-stone-200">
+              <span className="font-semibold text-stone-700">
+                Copies to print{single.stock_type === 'BULK' ? ` (lot of ${single.quantity} pieces)` : ''}
+              </span>
+              <input
+                type="number"
+                min="1"
+                max="500"
+                value={copies}
+                onChange={e => setCopies(e.target.value)}
+                className="w-20 px-2 py-1 text-right border border-stone-300 rounded font-bold"
+              />
+            </label>
+          ) : (
+            <div className="w-full max-h-28 overflow-y-auto text-xs bg-white p-3 rounded-lg border border-stone-200 font-mono">
+              {list.map(i => (
+                <div key={i.id || i.item_code}>{i.item_code} · {Number(i.net_wt).toFixed(3)} g</div>
+              ))}
+            </div>
+          )}
+
           <div className="w-full grid grid-cols-3 gap-2 text-xs bg-white p-3 rounded-lg border border-stone-200">
-            <div><span className="text-stone-400">Gross:</span> <strong>{Number(item.gross_wt).toFixed(3)}g</strong></div>
-            <div><span className="text-stone-400">Net:</span> <strong>{Number(item.net_wt).toFixed(3)}g</strong></div>
-            <div><span className="text-stone-400">Tray:</span> <strong>{item.tray_location}</strong></div>
-            <div><span className="text-stone-400">VA%:</span> <strong>{item.va_percent}%</strong></div>
-            <div><span className="text-stone-400">HUID:</span> <strong>{item.huid || '—'}</strong></div>
-            <div><span className="text-stone-400">Purity:</span> <strong>{item.metal_type}</strong></div>
+            <div><span className="text-stone-400">Gross:</span> <strong>{Number(first.gross_wt).toFixed(3)}g</strong></div>
+            <div><span className="text-stone-400">Net:</span> <strong>{Number(first.net_wt).toFixed(3)}g</strong></div>
+            <div><span className="text-stone-400">Tray:</span> <strong>{first.tray_location}</strong></div>
+            <div><span className="text-stone-400">VA%:</span> <strong>{first.va_percent}%</strong></div>
+            <div><span className="text-stone-400">HUID:</span> <strong>{first.huid || '—'}</strong></div>
+            <div><span className="text-stone-400">Purity:</span> <strong>{first.purity || first.metal_type}</strong></div>
           </div>
         </div>
 
@@ -73,14 +110,18 @@ export default function TagPrintModal({ item, tagSettings, printerSettings = {},
             className="px-5 py-2 text-sm font-semibold bg-amber-600 hover:bg-amber-700 text-white rounded-lg flex items-center gap-2 shadow-sm cursor-pointer"
           >
             <Printer className="w-4 h-4" />
-            Print Label ({barcodePrinter})
+            Print {labels.length > 1 ? `${labels.length} Labels` : 'Label'} ({barcodePrinter})
           </button>
         </div>
       </div>
 
       {/* Actual 1:1 Print Target */}
       <div className="hidden print:block print-only-container">
-        <TagPreviewCard item={item} tagSettings={tagSettings} zoom={1} showGuides={false} />
+        {labels.map((lab, i) => (
+          <div key={i} style={{ breakAfter: i < labels.length - 1 ? 'page' : 'auto' }}>
+            <TagPreviewCard item={lab} tagSettings={tagSettings} zoom={1} showGuides={false} />
+          </div>
+        ))}
       </div>
     </div>
   );

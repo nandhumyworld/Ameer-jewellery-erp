@@ -1,12 +1,24 @@
 import { useEffect, useState, useRef } from 'react';
-import { Plus, Printer, Search, Package, Sparkles, ChevronLeft, ChevronRight } from 'lucide-react';
+import { Plus, Printer, Search, Package, Sparkles, ChevronLeft, ChevronRight, Pencil, History, Download, AlertTriangle, Trash2 } from 'lucide-react';
 import { api } from '../lib/api';
-import { formatWt, formatINR } from '../lib/format';
+import { formatWt, formatINR, exportSheetsToExcel } from '../lib/format';
+import { todayLocal } from '../lib/shop';
 import TagPrintModal from '../components/TagPrintModal';
+import StockEditModal, { StockHistoryModal } from '../components/StockEditModal';
 
 const METALS = ['Gold 916', 'Gold 18K', 'Gold 24K', 'Silver'];
 
-export default function StockPage({ tagSettings, printerSettings }) {
+const EDIT_SHEET_HELP = [
+  { Step: 1, What: 'Change the cells you need on the Edit_Stock sheet. Save the file as .xlsx.' },
+  { Step: 2, What: 'Do NOT change item_code (the tag number) or row_version. They tell the ERP which item a row is.' },
+  { Step: 3, What: 'net_wt and stock_type are for reference only; net weight is worked out from gross - stone.' },
+  { Step: 4, What: 'Deleting a row does nothing; items are never removed this way.' },
+  { Step: 5, What: 'Excel page > Update existing items > choose the file. Check the preview, then confirm.' },
+  { Step: 6, What: 'If an item was changed in the ERP after you exported, that row is held back: export again.' }
+];
+
+export default function StockPage({ tagSettings, printerSettings, user }) {
+  const canEdit = user?.role === 'ADMIN' || (user?.features || []).includes('STOCK_EDIT');
   const [form, setForm] = useState({
     stock_type: 'RETAIL',
     metal_type: 'Gold 916',
@@ -28,6 +40,11 @@ export default function StockPage({ tagSettings, printerSettings }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [printItem, setPrintItem] = useState(null);
+  const [printItems, setPrintItems] = useState(null);
+  const [editItem, setEditItem] = useState(null);
+  const [historyItem, setHistoryItem] = useState(null);
+  const [pieces, setPieces] = useState([{ gross_wt: '', stone_wt: '' }, { gross_wt: '', stone_wt: '' }]);
+  const [exporting, setExporting] = useState(false);
 
   // Stock List state (indexed server pagination for 3000+ items)
   const [items, setItems] = useState([]);
@@ -42,6 +59,7 @@ export default function StockPage({ tagSettings, printerSettings }) {
   const [trayFilter, setTrayFilter] = useState('ALL');
   const [catFilter, setCatFilter] = useState('ALL');
   const [typeFilter, setTypeFilter] = useState('ALL');
+  const [purityFilter, setPurityFilter] = useState('ALL');
 
   const itemNameRef = useRef(null);
 
@@ -84,15 +102,20 @@ export default function StockPage({ tagSettings, printerSettings }) {
     }
   };
 
+  const filterParams = () => ({
+    search,
+    metal_type: metalFilter,
+    status: statusFilter,
+    tray_location: trayFilter,
+    category: catFilter,
+    stock_type: typeFilter,
+    purity: purityFilter
+  });
+
   const loadStock = async (targetPage = page) => {
     try {
       const qs = new URLSearchParams({
-        search,
-        metal_type: metalFilter,
-        status: statusFilter,
-        tray_location: trayFilter,
-        category: catFilter,
-        stock_type: typeFilter,
+        ...filterParams(),
         page: String(targetPage),
         limit: '50'
       });
@@ -115,7 +138,29 @@ export default function StockPage({ tagSettings, printerSettings }) {
   useEffect(() => {
     const timer = setTimeout(() => loadStock(1), 150);
     return () => clearTimeout(timer);
-  }, [search, metalFilter, statusFilter, trayFilter, catFilter, typeFilter]);
+  }, [search, metalFilter, statusFilter, trayFilter, catFilter, typeFilter, purityFilter]);
+
+  // Excel file for bulk changes: the current filters, tag number first, plus the row version.
+  const handleExportForEdit = async () => {
+    setExporting(true);
+    try {
+      const qs = new URLSearchParams(filterParams());
+      const res = await api.get(`/api/stock/export-for-edit?${qs.toString()}`);
+      exportSheetsToExcel(
+        [{ name: 'Edit_Stock', rows: res.rows }, { name: 'Read_me', rows: EDIT_SHEET_HELP }],
+        `Ameer_Stock_Edit_${todayLocal()}.xlsx`
+      );
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const afterItemSaved = (updated) => {
+    setItems(list => list.map(i => (i.id === updated.id ? updated : i)));
+    loadFilters();
+  };
 
   const grossNum = parseFloat(form.gross_wt) || 0;
   const stoneNum = parseFloat(form.stone_wt) || 0;
@@ -126,10 +171,47 @@ export default function StockPage({ tagSettings, printerSettings }) {
     if (c) applyCategory(c);
   };
 
+  const isPieces = form.stock_type === 'PIECES';
+  const setPieceCount = (n) => {
+    const count = Math.min(200, Math.max(1, parseInt(n, 10) || 1));
+    setPieces(list => Array.from({ length: count }, (_, i) => list[i] || { gross_wt: '', stone_wt: '' }));
+  };
+  const setPiece = (idx, key, value) => setPieces(list => list.map((p, i) => (i === idx ? { ...p, [key]: value } : p)));
+  const piecesTotal = pieces.reduce((sum, p) => sum + (parseFloat(p.gross_wt) || 0), 0);
+
+  const handleSavePieces = async () => {
+    const res = await api.post('/api/stock/batch', {
+      category: form.category,
+      metal_type: form.metal_type,
+      item_name: form.item_name,
+      purity: form.purity,
+      va_percent: parseFloat(form.va_percent) || 0,
+      making_charge: parseFloat(form.making_charge) || 0,
+      fixed_price: form.fixed_price === '' ? null : parseFloat(form.fixed_price),
+      tray_location: form.tray_location,
+      pieces: pieces.map(p => ({ gross_wt: parseFloat(p.gross_wt) || 0, stone_wt: parseFloat(p.stone_wt) || 0 }))
+    });
+    setPrintItems(res.items);
+    setForm(f => ({ ...f, item_code: res.nextCode, item_name: '', fixed_price: '' }));
+    setPieces(list => list.map(() => ({ gross_wt: '', stone_wt: '' })));
+  };
+
   const handleSaveAndPrint = async (e) => {
     e.preventDefault();
     setError('');
     setSaving(true);
+    if (isPieces) {
+      try {
+        await handleSavePieces();
+        loadStock(1);
+        loadFilters();
+      } catch (err) {
+        setError(err.message);
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
     try {
       const res = await api.post('/api/stock', {
         ...form,
@@ -183,6 +265,18 @@ export default function StockPage({ tagSettings, printerSettings }) {
         </div>
       </div>
 
+      {Number(filters.summary?.needs_check) > 0 && (
+        <button
+          type="button"
+          onClick={() => setStatusFilter('NEEDS_CHECK')}
+          className="w-full text-left px-4 py-2.5 bg-amber-50 border border-amber-300 rounded-xl text-xs text-amber-950 flex items-center gap-2 cursor-pointer hover:bg-amber-100"
+        >
+          <AlertTriangle className="w-4 h-4 text-amber-700" />
+          <strong>{filters.summary.needs_check} bulk lot(s) need checking</strong>
+          <span>(pieces and weight no longer match after a sale). Click to list them.</span>
+        </button>
+      )}
+
       {/* ONE-STEP QUICK ADD STOCK */}
       <form onSubmit={handleSaveAndPrint} className="bg-white rounded-xl border border-amber-200 shadow-sm overflow-hidden">
         <div className="px-4 py-2.5 bg-amber-950 text-amber-50 flex flex-wrap items-center justify-between gap-2">
@@ -203,7 +297,14 @@ export default function StockPage({ tagSettings, printerSettings }) {
               onClick={() => setForm(f => ({ ...f, stock_type: 'BULK', quantity: '10' }))}
               className={`px-3 py-1 rounded-md font-medium ${form.stock_type === 'BULK' ? 'bg-amber-500 text-amber-950' : 'text-amber-200'}`}
             >
-              Bulk / Wholesale (Wt & Qty)
+              Bulk Lot (one tag, many pcs)
+            </button>
+            <button
+              type="button"
+              onClick={() => setForm(f => ({ ...f, stock_type: 'PIECES' }))}
+              className={`px-3 py-1 rounded-md font-medium ${form.stock_type === 'PIECES' ? 'bg-amber-500 text-amber-950' : 'text-amber-200'}`}
+            >
+              Several Pieces (tag each)
             </button>
           </div>
         </div>
@@ -243,10 +344,11 @@ export default function StockPage({ tagSettings, printerSettings }) {
           </div>
 
           <div>
-            <label className="block text-[11px] font-semibold text-stone-600 mb-1">Auto Item Code</label>
+            <label className="block text-[11px] font-semibold text-stone-600 mb-1">{isPieces ? 'First Tag (next free)' : 'Auto Item Code'}</label>
             <input
               type="text"
-              required
+              required={!isPieces}
+              readOnly={isPieces}
               value={form.item_code}
               onChange={e => setForm(f => ({ ...f, item_code: e.target.value.toUpperCase() }))}
               className="w-full px-2.5 py-2 text-sm font-mono font-bold border border-stone-300 rounded-lg bg-amber-50/40 focus:ring-2 focus:ring-amber-500 outline-none"
@@ -266,6 +368,7 @@ export default function StockPage({ tagSettings, printerSettings }) {
             />
           </div>
 
+          {!isPieces && <>
           <div>
             <label className="block text-[11px] font-semibold text-stone-600 mb-1">Gross Wt (g) {form.fixed_price ? '' : '*'}</label>
             <input
@@ -298,6 +401,7 @@ export default function StockPage({ tagSettings, printerSettings }) {
               {netWt.toFixed(3)} g
             </div>
           </div>
+          </>}
 
           <div>
             <label className="block text-[11px] font-semibold text-stone-600 mb-1">VA %</label>
@@ -336,7 +440,7 @@ export default function StockPage({ tagSettings, printerSettings }) {
             />
           </div>
 
-          <div>
+          {!isPieces && <div>
             <label className="block text-[11px] font-semibold text-stone-600 mb-1">HUID (6-char)</label>
             <input
               type="text"
@@ -346,7 +450,7 @@ export default function StockPage({ tagSettings, printerSettings }) {
               onChange={e => setForm(f => ({ ...f, huid: e.target.value.toUpperCase() }))}
               className="w-full px-2.5 py-2 text-sm font-mono border border-stone-300 rounded-lg focus:ring-2 focus:ring-amber-500 outline-none"
             />
-          </div>
+          </div>}
 
           <div>
             <label className="block text-[11px] font-semibold text-stone-600 mb-1">Tray Location</label>
@@ -373,6 +477,20 @@ export default function StockPage({ tagSettings, printerSettings }) {
             </div>
           )}
 
+          {isPieces && (
+            <div>
+              <label className="block text-[11px] font-semibold text-stone-600 mb-1">How many pieces</label>
+              <input
+                type="number"
+                min="1"
+                max="200"
+                value={pieces.length}
+                onChange={e => setPieceCount(e.target.value)}
+                className="w-full px-2.5 py-2 text-sm font-bold border border-stone-300 rounded-lg focus:ring-2 focus:ring-amber-500 outline-none"
+              />
+            </div>
+          )}
+
           <div className="col-span-2 sm:col-span-4 lg:col-span-2 flex items-end">
             <button
               type="submit"
@@ -380,10 +498,74 @@ export default function StockPage({ tagSettings, printerSettings }) {
               className="w-full py-2.5 px-4 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white font-bold text-sm rounded-lg flex items-center justify-center gap-2 shadow-sm cursor-pointer"
             >
               <Plus className="w-4 h-4" />
-              {saving ? 'Saving...' : 'Save & Print Tag (Enter)'}
+              {saving ? 'Saving...' : isPieces ? `Save ${pieces.length} Pieces & Print Tags` : 'Save & Print Tag (Enter)'}
             </button>
           </div>
         </div>
+
+        {isPieces && (
+          <div className="mx-4 mb-3 border border-amber-200 rounded-lg overflow-hidden">
+            <div className="px-3 py-2 bg-amber-50 text-xs text-amber-950 flex flex-wrap justify-between gap-2">
+              <span>
+                Weigh each piece and enter it below. Each piece gets its own tag from the next free numbers
+                {form.item_code ? ` (starting ${form.item_code})` : ''}, and all tags print together.
+              </span>
+              <strong>Total gross: {piecesTotal.toFixed(3)} g</strong>
+            </div>
+            <div className="max-h-72 overflow-y-auto">
+              <table className="w-full text-xs">
+                <thead className="bg-stone-50 text-stone-500 border-b">
+                  <tr>
+                    <th className="px-3 py-1.5 text-left w-16">Piece</th>
+                    <th className="px-3 py-1.5 text-left">Gross Wt (g) {form.fixed_price ? '' : '*'}</th>
+                    <th className="px-3 py-1.5 text-left">Stone Wt (g)</th>
+                    <th className="px-3 py-1.5 text-left">Net</th>
+                    <th className="px-3 py-1.5"></th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-stone-100">
+                  {pieces.map((p, idx) => (
+                    <tr key={idx}>
+                      <td className="px-3 py-1 font-bold text-stone-600">{idx + 1}</td>
+                      <td className="px-3 py-1">
+                        <input
+                          type="number"
+                          step="0.001"
+                          min="0"
+                          required={!form.fixed_price}
+                          value={p.gross_wt}
+                          onChange={e => setPiece(idx, 'gross_wt', e.target.value)}
+                          className="w-28 px-2 py-1 border border-stone-300 rounded font-semibold"
+                        />
+                      </td>
+                      <td className="px-3 py-1">
+                        <input
+                          type="number"
+                          step="0.001"
+                          min="0"
+                          value={p.stone_wt}
+                          placeholder="0"
+                          onChange={e => setPiece(idx, 'stone_wt', e.target.value)}
+                          className="w-24 px-2 py-1 border border-stone-300 rounded"
+                        />
+                      </td>
+                      <td className="px-3 py-1 font-bold text-amber-800">
+                        {Math.max(0, (parseFloat(p.gross_wt) || 0) - (parseFloat(p.stone_wt) || 0)).toFixed(3)} g
+                      </td>
+                      <td className="px-3 py-1 text-right">
+                        {pieces.length > 1 && (
+                          <button type="button" onClick={() => setPieces(list => list.filter((_, i) => i !== idx))} className="p-1 text-red-500 hover:bg-red-50 rounded cursor-pointer">
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
 
         {error && (
           <div className="mx-4 mb-3 px-3 py-2 bg-red-50 border border-red-200 text-red-700 text-xs rounded-lg font-medium">
@@ -449,6 +631,7 @@ export default function StockPage({ tagSettings, printerSettings }) {
               <option value="AT_KARIGAR">At Karigar</option>
               <option value="POLISH">Polish</option>
               <option value="DISPLAY">Display</option>
+              <option value="NEEDS_CHECK">Needs check (lots)</option>
             </select>
 
             <select
@@ -478,6 +661,27 @@ export default function StockPage({ tagSettings, printerSettings }) {
               <option value="RETAIL">Retail Only</option>
               <option value="BULK">Bulk Only</option>
             </select>
+
+            <select
+              value={purityFilter}
+              onChange={e => setPurityFilter(e.target.value)}
+              className="px-2.5 py-1.5 text-xs border border-stone-300 rounded-lg bg-white"
+            >
+              <option value="ALL">All Purity</option>
+              {(filters.purities || []).map(p => <option key={p} value={p}>Purity {p}</option>)}
+            </select>
+
+            {canEdit && (
+              <button
+                type="button"
+                onClick={handleExportForEdit}
+                disabled={exporting}
+                title="Download the listed items (all pages) to change them in Excel, then upload on the Excel page"
+                className="px-2.5 py-1.5 text-xs font-semibold bg-stone-900 hover:bg-stone-800 text-white rounded-lg flex items-center gap-1 cursor-pointer disabled:opacity-50"
+              >
+                <Download className="w-3.5 h-3.5" /> {exporting ? 'Exporting...' : 'Export for editing'}
+              </button>
+            )}
           </div>
         </div>
 
@@ -524,7 +728,7 @@ export default function StockPage({ tagSettings, printerSettings }) {
                 <th className="px-3 py-2.5">HUID</th>
                 <th className="px-3 py-2.5">Tray</th>
                 <th className="px-3 py-2.5">Status</th>
-                <th className="px-3 py-2.5 text-right">Tag</th>
+                <th className="px-3 py-2.5 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-stone-100">
@@ -535,6 +739,11 @@ export default function StockPage({ tagSettings, printerSettings }) {
                     {item.stock_type === 'BULK' && (
                       <span className="ml-1 px-1.5 py-0.5 text-[10px] rounded bg-purple-100 text-purple-800">
                         BULK ×{item.quantity}
+                      </span>
+                    )}
+                    {item.lot_check && (
+                      <span title={item.lot_check} className="ml-1 px-1.5 py-0.5 text-[10px] rounded bg-amber-200 text-amber-950">
+                        CHECK
                       </span>
                     )}
                   </td>
@@ -567,7 +776,25 @@ export default function StockPage({ tagSettings, printerSettings }) {
                       {item.status}
                     </span>
                   </td>
-                  <td className="px-3 py-2 text-right">
+                  <td className="px-3 py-2 text-right whitespace-nowrap">
+                    {canEdit && item.status !== 'SOLD' && (
+                      <button
+                        onClick={() => setEditItem(item)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 mr-1 bg-white hover:bg-stone-100 text-stone-800 border border-stone-300 rounded-md font-semibold text-[11px] cursor-pointer"
+                      >
+                        <Pencil className="w-3 h-3" />
+                        Edit
+                      </button>
+                    )}
+                    {canEdit && (
+                      <button
+                        onClick={() => setHistoryItem(item)}
+                        title="Change history"
+                        className="inline-flex items-center px-1.5 py-1 mr-1 hover:bg-stone-100 text-stone-600 border border-stone-200 rounded-md cursor-pointer"
+                      >
+                        <History className="w-3 h-3" />
+                      </button>
+                    )}
                     <button
                       onClick={() => setPrintItem(item)}
                       className="inline-flex items-center gap-1 px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 rounded-md font-semibold text-[11px] cursor-pointer"
@@ -611,7 +838,19 @@ export default function StockPage({ tagSettings, printerSettings }) {
         </div>
       </div>
 
+      {editItem && (
+        <StockEditModal
+          item={editItem}
+          categories={categories}
+          onClose={() => setEditItem(null)}
+          onSaved={afterItemSaved}
+          onPrint={it => setPrintItem(it)}
+          onHistory={it => setHistoryItem(it)}
+        />
+      )}
+      {historyItem && <StockHistoryModal item={historyItem} onClose={() => setHistoryItem(null)} />}
       <TagPrintModal item={printItem} tagSettings={tagSettings} printerSettings={printerSettings} onClose={() => setPrintItem(null)} />
+      <TagPrintModal items={printItems} tagSettings={tagSettings} printerSettings={printerSettings} onClose={() => setPrintItems(null)} />
     </div>
   );
 }

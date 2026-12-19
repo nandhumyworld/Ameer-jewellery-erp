@@ -243,20 +243,43 @@ router.post('/bills', async (req, res) => {
           if (stock.status === 'SOLD') throw new BillError(`Item ${stock.item_code} is already SOLD`);
           await t.run(`UPDATE stock_items SET status = 'SOLD', sold_at = now() WHERE id = ?`, [stock.id]);
         } else {
-          // BULK stock deduction
-          const deductQty = Math.max(1, parseInt(it.quantity, 10) || 1);
+          // BULK lot: take off the pieces and the weight actually sold. The lot closes as SOLD only
+          // when both pieces and weight reach 0; if one runs out before the other, it stays open
+          // with a note so someone checks it, instead of the leftover silently disappearing.
+          const deductQty = parseInt(it.quantity, 10) || 1;
           const deductGross = Number(parseFloat(it.gross_wt) || 0);
           const deductNet = Number(parseFloat(it.net_wt) || 0);
-          const remQty = Math.max(0, stock.quantity - deductQty);
+          if (stock.status === 'SOLD') throw new BillError(`Lot ${stock.item_code} is already SOLD`);
+          if (deductQty < 1) throw new BillError(`${stock.item_code}: quantity must be at least 1`);
+          if (deductQty > stock.quantity) {
+            throw new BillError(`${stock.item_code}: only ${stock.quantity} piece(s) left in this lot, cannot sell ${deductQty}`);
+          }
+          if (deductGross < 0 || deductNet < 0) throw new BillError(`${stock.item_code}: weight can't be negative`);
+          if (deductGross > Number(stock.gross_wt) + 0.0005 || deductNet > Number(stock.net_wt) + 0.0005) {
+            throw new BillError(`${stock.item_code}: only ${Number(stock.net_wt).toFixed(3)} g left in this lot`);
+          }
+          const remQty = stock.quantity - deductQty;
           const remGross = Math.max(0, Number((stock.gross_wt - deductGross).toFixed(3)));
           const remNet = Math.max(0, Number((stock.net_wt - deductNet).toFixed(3)));
-          const newStatus = remNet <= 0.001 || remQty <= 0 ? 'SOLD' : 'AVAILABLE';
+          const remStone = Math.max(0, Number((remGross - remNet).toFixed(3)));
+          // A fixed-price lot kept without weight has nothing to run out of.
+          const hadWeight = Number(stock.gross_wt) > 0 || Number(stock.net_wt) > 0;
+          const noWeight = remGross <= 0.001 && remNet <= 0.001;
+          let newStatus = stock.status;
+          let note = stock.lot_check || '';
+          if (remQty <= 0 && (noWeight || !hadWeight)) {
+            newStatus = 'SOLD';
+          } else if (remQty <= 0) {
+            note = `All pieces sold but ${remNet.toFixed(3)} g is left (bill ${bill_no}). Check the lot.`;
+          } else if (noWeight && hadWeight) {
+            note = `${remQty} piece(s) left but no weight (bill ${bill_no}). Check the lot.`;
+          }
           await t.run(
             `UPDATE stock_items
-                SET quantity = ?, gross_wt = ?, net_wt = ?, status = ?,
+                SET quantity = ?, gross_wt = ?, stone_wt = ?, net_wt = ?, status = ?, lot_check = ?,
                     sold_at = CASE WHEN ? = 'SOLD' THEN now() ELSE sold_at END
               WHERE id = ?`,
-            [remQty, remGross, remNet, newStatus, newStatus, stock.id]
+            [remQty, remGross, remStone, remNet, newStatus, note, newStatus, stock.id]
           );
         }
       }

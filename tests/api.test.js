@@ -378,3 +378,241 @@ test('categories: only an admin can add one, and a prefix range can belong to on
   assert.equal(np.data.name, 'NOSE PIN 916');
   assert.equal(np.data.next_code, 'NP9001');
 });
+
+// ---------------------------------------------------------------- staff audit
+test('audit: scans record the logged-in user, find a tag however it is written, and stop after Complete', async () => {
+  const piece = (await admin.post('/api/stock', item({ category: 'KADA', metal_type: 'Silver', item_code: 'K0500', item_name: 'Audit kada', tray_location: 'AUDIT TRAY' }))).data.item;
+  const lot = (await admin.post('/api/stock', item({ category: 'KADA', metal_type: 'Silver', item_code: 'K501', item_name: 'Audit lot', stock_type: 'BULK', quantity: 3, gross_wt: 30, stone_wt: 0, tray_location: 'AUDIT TRAY' }))).data.item;
+
+  await admin.post('/api/users', { username: 'auditor', full_name: 'Audit Person', role: 'STAFF', password: 'Audit#1234' });
+  const staff = srv.client();
+  assert.equal((await staff.login('auditor', 'Audit#1234')).status, 200);
+
+  const s = (await staff.post('/api/audit/sessions', { title: 'Test audit', tray_filter: 'AUDIT TRAY' })).data;
+  assert.equal(s.started_by, 'Audit Person');
+
+  // the body cannot fake the scanner's name; K500 finds K0500
+  const sc = await staff.post(`/api/audit/sessions/${s.id}/scan`, { item_code: 'k500', scanned_by: 'Someone Else' });
+  assert.equal(sc.status, 201);
+  assert.equal(sc.data.item.id, piece.id);
+  assert.equal(sc.data.scan.scanned_by, 'Audit Person');
+  const dup = await staff.post(`/api/audit/sessions/${s.id}/scan`, { item_code: 'K-500' });
+  assert.equal(dup.status, 409);
+  assert.match(dup.data.error, /Already scanned by Audit Person/);
+
+  // a lot counts one piece per scan, up to its quantity
+  for (let i = 1; i <= 3; i++) {
+    const r = await staff.post(`/api/audit/sessions/${s.id}/scan`, { item_code: 'K501' });
+    assert.equal(r.status, 201);
+    assert.equal(r.data.pieces_found, i);
+  }
+  let sum = (await staff.get(`/api/audit/sessions/${s.id}/summary`)).data;
+  assert.equal(sum.totalExpected, 2);
+  assert.equal(sum.totalScanned, 2);
+  assert.equal(sum.expectedPieces, 4);
+  assert.equal(sum.foundPieces, 4);
+  const over = await staff.post(`/api/audit/sessions/${s.id}/scan`, { item_code: 'K501' });
+  assert.equal(over.status, 409);
+  assert.match(over.data.error, /All 3 pieces/);
+  assert.equal(lot.quantity, 3);
+
+  assert.equal((await staff.post(`/api/audit/sessions/${s.id}/scan`, { item_code: 'K9999' })).status, 404);
+
+  const done = await staff.post(`/api/audit/sessions/${s.id}/complete`);
+  assert.equal(done.status, 200);
+  assert.equal(done.data.session.status, 'COMPLETED');
+  assert.equal(done.data.session.completed_by, 'Audit Person');
+  assert.equal(done.data.totalMissing, 0);
+  assert.equal(done.data.staffCounts['Audit Person'], 2);
+  assert.equal((await staff.post(`/api/audit/sessions/${s.id}/complete`)).status, 400);
+  const late = await staff.post(`/api/audit/sessions/${s.id}/scan`, { item_code: 'K0500' });
+  assert.equal(late.status, 400);
+  assert.match(late.data.error, /already completed/);
+});
+
+test('audit: a partly counted lot is listed as missing with pieces found', async () => {
+  const s = (await admin.post('/api/audit/sessions', { title: 'Lot audit', tray_filter: 'AUDIT TRAY' })).data;
+  await admin.post(`/api/audit/sessions/${s.id}/scan`, { item_code: 'K501' });
+  const sum = (await admin.get(`/api/audit/sessions/${s.id}/summary`)).data;
+  const lotRow = sum.missing.find(m => m.item_code === 'K501');
+  assert.equal(lotRow.pieces_found, 1);
+  assert.equal(lotRow.pieces_needed, 3);
+  // "mark found" on a lot counts every piece
+  await admin.post(`/api/audit/sessions/${s.id}/scan`, { stock_item_id: lotRow.id, scan_method: 'MANUAL_MARK_FOUND' });
+  const after = (await admin.get(`/api/audit/sessions/${s.id}/summary`)).data;
+  assert.ok(after.scanned.some(x => x.item_code === 'K501'));
+  await admin.post(`/api/audit/sessions/${s.id}/complete`);
+});
+
+// ---------------------------------------------------------------- editing items
+test('edit: changes are saved with history; tag, sold items and SOLD status are locked', async () => {
+  const it = (await admin.post('/api/stock', item({ category: 'PAYALS', metal_type: 'Silver', item_name: 'Edit payal', purity: '5', gross_wt: 40, stone_wt: 0 }))).data.item;
+  assert.equal(it.row_version, 1);
+
+  const r = await admin.patch(`/api/stock/${it.id}`, { purity: '75', gross_wt: '41.5', stone_wt: '0.5', item_code: 'P1', row_version: 1 });
+  assert.equal(r.status, 200);
+  assert.equal(r.data.item.item_code, it.item_code); // tag ignored
+  assert.equal(r.data.item.purity, '75');
+  assert.equal(r.data.item.net_wt, 41);
+  assert.equal(r.data.item.row_version, 2);
+  assert.deepEqual(r.data.changes.map(c => c.field).sort(), ['gross_wt', 'net_wt', 'purity', 'stone_wt']);
+
+  // a stale form is refused
+  const stale = await admin.patch(`/api/stock/${it.id}`, { purity: '925', row_version: 1 });
+  assert.equal(stale.status, 409);
+
+  const h = await admin.get(`/api/stock/${it.id}/history`);
+  assert.equal(h.status, 200);
+  const purity = h.data.history.find(x => x.field === 'purity');
+  assert.equal(purity.old_value, '5');
+  assert.equal(purity.new_value, '75');
+  assert.equal(purity.changed_by, 'admin');
+  assert.equal(purity.source, 'EDIT');
+
+  // bad values
+  assert.equal((await admin.patch(`/api/stock/${it.id}`, { status: 'SOLD' })).status, 400);
+  assert.equal((await admin.patch(`/api/stock/${it.id}`, { gross_wt: 'abc' })).status, 400);
+  assert.equal((await admin.patch(`/api/stock/${it.id}`, { stone_wt: 99 })).status, 400);
+  assert.equal((await admin.patch(`/api/stock/${it.id}`, { category: 'NO SUCH' })).status, 400);
+  assert.equal((await admin.patch(`/api/stock/${it.id}`, { item_name: ' ' })).status, 400);
+
+  // sold item is locked
+  await admin.post('/api/billing/bills', { items: [{ stock_item_id: it.id, item_code: it.item_code, item_name: 'x', net_wt: 41, line_total: 100 }] });
+  const sold = await admin.patch(`/api/stock/${it.id}`, { purity: '925' });
+  assert.equal(sold.status, 409);
+  assert.match(sold.data.error, /sold/);
+});
+
+test('edit: staff need the Edit Existing Items switch; owner has it', async () => {
+  const it = (await admin.post('/api/stock', item({ category: 'PAYALS', metal_type: 'Silver', item_name: 'Perm payal', gross_wt: 10 }))).data.item;
+  await admin.post('/api/users', { username: 'staff2', full_name: 'Staff Two', role: 'STAFF', password: 'Staff#2345' });
+  const staff = srv.client();
+  await staff.login('staff2', 'Staff#2345');
+  assert.equal((await staff.patch(`/api/stock/${it.id}`, { purity: '75' })).status, 403);
+  assert.equal((await staff.get(`/api/stock/${it.id}/history`)).status, 403);
+
+  const owner = srv.client();
+  await owner.login('owner1', 'Owner#1234');
+  assert.equal((await owner.patch(`/api/stock/${it.id}`, { purity: '75' })).status, 200);
+
+  await admin.put('/api/users/features', { role: 'STAFF', feature_key: 'STOCK_EDIT', enabled: true });
+  assert.equal((await staff.patch(`/api/stock/${it.id}`, { purity: '925' })).status, 200);
+  await admin.put('/api/users/features', { role: 'STAFF', feature_key: 'STOCK_EDIT', enabled: false });
+});
+
+// ---------------------------------------------------------------- Excel update
+test('excel update: preview first, then saves only changed cells; unknown, sold and stale rows are held back', async () => {
+  const a = (await admin.post('/api/stock', item({ category: 'KADA', metal_type: 'Silver', item_name: 'XL kada A', purity: '5', gross_wt: 20, tray_location: 'XL TRAY' }))).data.item;
+  const b = (await admin.post('/api/stock', item({ category: 'KADA', metal_type: 'Silver', item_name: 'XL kada B', purity: '75', gross_wt: 21, tray_location: 'XL TRAY' }))).data.item;
+  const c = (await admin.post('/api/stock', item({ category: 'KADA', metal_type: 'Silver', item_name: 'XL kada C', purity: '75', gross_wt: 22, tray_location: 'XL TRAY' }))).data.item;
+
+  const exp = await admin.get('/api/stock/export-for-edit?tray_location=XL%20TRAY&status=ALL');
+  assert.equal(exp.status, 200);
+  assert.equal(exp.data.rows.length, 3);
+  const rows = exp.data.rows.map((r, i) => ({ ...r, _rowNum: i + 2 }));
+
+  // untouched export: nothing changes
+  const same = await admin.post('/api/excel/update', { rows, dryRun: true });
+  assert.equal(same.data.counts.unchanged, 3);
+  assert.equal(same.data.counts.changed, 0);
+
+  const rowA = rows.find(r => r.item_code === a.item_code);
+  const rowB = rows.find(r => r.item_code === b.item_code);
+  const rowC = rows.find(r => r.item_code === c.item_code);
+  rowA.purity = '75';
+  rowA.gross_wt = '20.5';
+  rowB.gross_wt = 'heavy';
+  rowC.tray_location = 'NEW TRAY';
+  // c is changed in the ERP after the export -> held back
+  await admin.patch(`/api/stock/${c.id}`, { huid: 'ABC123' });
+  const edited = [...rows, { item_code: 'K7777', row_version: 1, item_name: 'ghost' }];
+
+  const preview = await admin.post('/api/excel/update', { rows: edited, dryRun: true });
+  assert.equal(preview.status, 200);
+  const byCode = Object.fromEntries(preview.data.rows.map(r => [r.item_code, r]));
+  assert.equal(byCode[a.item_code].result, 'WILL_CHANGE');
+  assert.deepEqual(byCode[a.item_code].changes.map(x => `${x.field}:${x.from}>${x.to}`).sort(), ['gross_wt:20>20.5', 'net_wt:19.5>20', 'purity:5>75']);
+  assert.equal(byCode[b.item_code].result, 'ERROR');
+  assert.match(byCode[b.item_code].reason, /not a number/);
+  assert.equal(byCode[c.item_code].result, 'STALE');
+  assert.equal(byCode.K7777.result, 'NOT_FOUND');
+  // preview changed nothing
+  assert.equal((await admin.get(`/api/stock/by-code/${a.item_code}`)).data.purity, '5');
+
+  const saved = await admin.post('/api/excel/update', { rows: edited, dryRun: false });
+  assert.equal(saved.data.counts.changed, 1);
+  const aNow = (await admin.get(`/api/stock/by-code/${a.item_code}`)).data;
+  assert.equal(aNow.purity, '75');
+  assert.equal(aNow.net_wt, 20);
+  assert.equal((await admin.get(`/api/stock/by-code/${c.item_code}`)).data.tray_location, 'XL TRAY');
+  assert.equal((await admin.get('/api/stock/by-code/K7777')).status, 404);
+  const h = (await admin.get(`/api/stock/${a.id}/history`)).data.history;
+  assert.ok(h.some(x => x.field === 'purity' && x.source === 'EXCEL'));
+
+  // uploading the same file again: row a is now stale (its version moved on)
+  const again = await admin.post('/api/excel/update', { rows: edited, dryRun: true });
+  assert.equal(again.data.rows.find(r => r.item_code === a.item_code).result, 'STALE');
+
+  // sold item can't be changed; a row without row_version is held back
+  await admin.post('/api/billing/bills', { items: [{ stock_item_id: b.id, item_code: b.item_code, item_name: 'x', net_wt: 21, line_total: 100 }] });
+  const locked = await admin.post('/api/excel/update', { rows: [{ item_code: b.item_code, row_version: 99, purity: '1' }, { item_code: aNow.item_code, purity: '1' }], dryRun: true });
+  assert.equal(locked.data.rows[0].result, 'LOCKED');
+  assert.equal(locked.data.rows[1].result, 'STALE');
+});
+
+// ---------------------------------------------------------------- several pieces / bulk lots
+test('pieces: several pieces get the next free tags, each with its own weight', async () => {
+  const before = (await admin.get('/api/stock/next-code?category=CHAIN')).data.nextCode;
+  const r = await admin.post('/api/stock/batch', {
+    category: 'CHAIN', item_name: 'Rope chain', purity: '925', tray_location: 'T1',
+    pieces: [{ gross_wt: 10.1 }, { gross_wt: 11.25, stone_wt: 0.25 }, { gross_wt: 9 }]
+  });
+  assert.equal(r.status, 201);
+  assert.equal(r.data.items.length, 3);
+  assert.equal(r.data.items[0].item_code, before);
+  const nums = r.data.items.map(i => Number(i.item_code.slice(1)));
+  assert.deepEqual(nums, [nums[0], nums[0] + 1, nums[0] + 2]);
+  assert.equal(r.data.items[1].net_wt, 11);
+  assert.equal(r.data.items[0].metal_type, 'Silver');
+  assert.equal(r.data.nextCode, `C${nums[0] + 3}`);
+
+  const bad = await admin.post('/api/stock/batch', { category: 'CHAIN', item_name: 'x', pieces: [{ gross_wt: 5 }, { gross_wt: 0 }] });
+  assert.equal(bad.status, 400);
+  assert.match(bad.data.error, /Piece 2/);
+  assert.equal((await admin.get('/api/stock/next-code?category=CHAIN')).data.nextCode, r.data.nextCode); // nothing used up
+});
+
+test('lots: quantity and weight are checked, real weight is deducted, leftovers are flagged', async () => {
+  const lot = (await admin.post('/api/stock', item({ category: 'KADA', metal_type: 'Silver', item_name: 'Toe ring lot', stock_type: 'BULK', quantity: 4, gross_wt: 40, stone_wt: 0 }))).data.item;
+  const line = over => ({ stock_item_id: lot.id, item_code: lot.item_code, item_name: lot.item_name, line_total: 100, ...over });
+
+  const tooMany = await admin.post('/api/billing/bills', { items: [line({ quantity: 5, gross_wt: 10, net_wt: 10 })] });
+  assert.equal(tooMany.status, 400);
+  assert.match(tooMany.data.error, /only 4 piece/);
+  const tooHeavy = await admin.post('/api/billing/bills', { items: [line({ quantity: 1, gross_wt: 50, net_wt: 50 })] });
+  assert.equal(tooHeavy.status, 400);
+
+  // 2 pieces actually weighing 21.4 g
+  assert.equal((await admin.post('/api/billing/bills', { items: [line({ quantity: 2, gross_wt: 21.4, net_wt: 21.4 })] })).status, 201);
+  let now = (await admin.get(`/api/stock/by-code/${lot.item_code}`)).data;
+  assert.equal(now.quantity, 2);
+  assert.equal(now.gross_wt, 18.6);
+  assert.equal(now.net_wt, 18.6);
+  assert.equal(now.lot_check, '');
+
+  // last 2 pieces weigh less than what is left -> lot stays open and is flagged
+  assert.equal((await admin.post('/api/billing/bills', { items: [line({ quantity: 2, gross_wt: 18, net_wt: 18 })] })).status, 201);
+  now = (await admin.get(`/api/stock/by-code/${lot.item_code}`)).data;
+  assert.equal(now.status, 'AVAILABLE');
+  assert.equal(now.quantity, 0);
+  assert.equal(now.net_wt, 0.6);
+  assert.match(now.lot_check, /All pieces sold but 0.600 g is left/);
+  const flagged = await admin.get('/api/stock?status=NEEDS_CHECK');
+  assert.ok(flagged.data.items.some(x => x.id === lot.id));
+  assert.equal((await admin.get('/api/stock/filters')).data.summary.needs_check >= 1, true);
+
+  // the shop checks it and clears the flag through an edit
+  const fix = await admin.patch(`/api/stock/${lot.id}`, { gross_wt: 0.6, lot_check: '' });
+  assert.equal(fix.status, 200);
+  assert.equal(fix.data.item.lot_check, '');
+});
