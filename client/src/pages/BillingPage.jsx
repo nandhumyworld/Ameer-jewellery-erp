@@ -143,7 +143,9 @@ export default function BillingPage({ settings, printerSettings }) {
       ? Number((item.gross_wt / item.quantity).toFixed(3))
       : item.gross_wt;
 
-    const line_total = computeLineTotal(nWt, rate, item.va_percent, item.making_charge);
+    // Fixed-price items (e.g. 92.50 rings) are billed at their price tag, not weight x rate.
+    const fixed_price = Number(item.fixed_price) > 0 ? Number(item.fixed_price) : null;
+    const line_total = fixed_price ?? computeLineTotal(nWt, rate, item.va_percent, item.making_charge);
 
     setCart(prev => [
       ...prev,
@@ -163,6 +165,7 @@ export default function BillingPage({ settings, printerSettings }) {
         va_percent: item.va_percent,
         making_charge: item.making_charge,
         huid: item.huid || '',
+        fixed_price,
         line_total
       }
     ]);
@@ -193,7 +196,9 @@ export default function BillingPage({ settings, printerSettings }) {
       prev.map((it, i) => {
         if (i !== idx) return it;
         const next = { ...it, ...patch };
-        next.line_total = computeLineTotal(next.net_wt, next.rate_per_gram, next.va_percent, next.making_charge);
+        next.line_total = next.fixed_price != null
+          ? Number((Number(next.fixed_price) || 0).toFixed(2))
+          : computeLineTotal(next.net_wt, next.rate_per_gram, next.va_percent, next.making_charge);
         return next;
       })
     );
@@ -497,7 +502,18 @@ export default function BillingPage({ settings, printerSettings }) {
                           />
                         </td>
                         <td className="px-3 py-2 text-right font-bold text-stone-900">
-                          {formatINR(it.line_total)}
+                          {it.fixed_price != null ? (
+                            <div className="flex flex-col items-end gap-0.5">
+                              <span className="text-[10px] font-semibold text-emerald-700">Fixed price</span>
+                              <input
+                                type="number"
+                                step="1"
+                                value={it.fixed_price}
+                                onChange={e => updateCartItem(idx, { fixed_price: parseFloat(e.target.value) || 0 })}
+                                className="w-24 px-1.5 py-1 text-right border border-emerald-300 rounded font-bold"
+                              />
+                            </div>
+                          ) : formatINR(it.line_total)}
                         </td>
                         <td className="px-2 py-2 text-right">
                           <button

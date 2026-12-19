@@ -6,19 +6,27 @@ import { todayLocal } from '../lib/shop';
 import { exportSheetsToExcel } from '../lib/format';
 
 const TARGET_FIELDS = [
-  { key: 'item_code', label: 'Item Code *', aliases: ['code', 'item_code', 'barcode', 'sku'] },
-  { key: 'item_name', label: 'Item Name *', aliases: ['name', 'item_name', 'description', 'title'] },
-  { key: 'metal_type', label: 'Metal Type', aliases: ['metal', 'metal_type', 'purity'] },
-  { key: 'category', label: 'Category', aliases: ['category', 'cat', 'type'] },
+  { key: 'item_code', label: 'Item Code *', aliases: ['code', 'item_code', 'sku'] },
+  { key: 'item_name', label: 'Item Name *', aliases: ['name', 'item_name', 'title'] },
+  { key: 'category', label: 'Category *', aliases: ['category', 'cat'] },
+  { key: 'metal_type', label: 'Metal Type', aliases: ['metal', 'metal_type'] },
+  { key: 'purity', label: 'Purity', aliases: ['purity', 'touch'] },
   { key: 'gross_wt', label: 'Gross Wt (g) *', aliases: ['gross', 'gross_wt', 'gwt'] },
   { key: 'stone_wt', label: 'Stone Wt (g)', aliases: ['stone', 'stone_wt', 'swt'] },
   { key: 'va_percent', label: 'VA %', aliases: ['va', 'va_percent', 'wastage'] },
   { key: 'making_charge', label: 'Making Charge', aliases: ['making', 'making_charge', 'mc'] },
+  { key: 'fixed_price', label: 'Fixed Price (₹)', aliases: ['fixed_price', 'fixed', 'price'] },
   { key: 'huid', label: 'HUID', aliases: ['huid', 'hallmark'] },
   { key: 'tray_location', label: 'Tray Location', aliases: ['tray', 'tray_location', 'location'] },
   { key: 'stock_type', label: 'Stock Type (RETAIL/BULK)', aliases: ['stock_type', 'mode'] },
-  { key: 'quantity', label: 'Quantity', aliases: ['qty', 'quantity', 'pcs'] }
+  { key: 'quantity', label: 'Quantity', aliases: ['qty', 'quantity', 'pcs'] },
+  { key: 'status', label: 'Status (AVAILABLE/SOLD)', aliases: ['status'] },
+  { key: 'added_on', label: 'Added On (YYYY-MM-DD)', aliases: ['added_on', 'added'] },
+  { key: 'legacy_barcode', label: 'Legacy Barcode (hidden)', aliases: ['legacy_barcode', 'barcode'] },
+  { key: 'legacy_id', label: 'Legacy ID (hidden)', aliases: ['legacy_id'] }
 ];
+// Columns read as displayed text so leading zeros survive (e.g. "00123", "P050").
+const TEXT_FIELDS = ['item_code', 'legacy_barcode', 'legacy_id', 'purity', 'added_on'];
 
 export default function ExcelPage() {
   const [rawHeaders, setRawHeaders] = useState([]);
@@ -44,14 +52,18 @@ export default function ExcelPage() {
     setRawHeaders(headers);
     setRawRows(json.map((r, i) => ({ ...r, __text: jsonText[i] || {} })));
 
-    // Smart auto-mapping by column header aliases
+    // Smart auto-mapping: exact column names first, then aliases. A column is used only once.
     const autoMap = {};
+    const used = new Set();
+    const norm = h => h.toLowerCase().trim().replace(/\s+/g, '_');
     for (const tf of TARGET_FIELDS) {
-      const match = headers.find(h => {
-        const norm = h.toLowerCase().replace(/\s+/g, '_');
-        return norm === tf.key || tf.aliases.some(a => norm.includes(a));
-      });
-      if (match) autoMap[tf.key] = match;
+      const match = headers.find(h => !used.has(h) && norm(h) === tf.key);
+      if (match) { autoMap[tf.key] = match; used.add(match); }
+    }
+    for (const tf of TARGET_FIELDS) {
+      if (autoMap[tf.key]) continue;
+      const match = headers.find(h => !used.has(h) && tf.aliases.some(a => norm(h).includes(a)));
+      if (match) { autoMap[tf.key] = match; used.add(match); }
     }
     setMapping(autoMap);
   };
@@ -63,32 +75,22 @@ export default function ExcelPage() {
           name: 'Stock_Template',
           rows: [
             {
-              item_code: 'RG-101',
-              item_name: 'Temple Peacock Gold Ring',
-              metal_type: 'Gold 916',
-              category: 'Ring',
-              gross_wt: 5.25,
-              stone_wt: 0.25,
-              va_percent: 12,
-              making_charge: 0,
-              huid: 'X9K4P2',
-              tray_location: 'TRAY-A1',
-              stock_type: 'RETAIL',
-              quantity: 1
+              item_code: 'SAMPLE-1', item_name: 'SAMPLE ROW - delete before import', category: 'RING 916', metal_type: 'Gold 916', purity: '916',
+              gross_wt: 3.25, stone_wt: 0, va_percent: 12, making_charge: 0, fixed_price: '', huid: 'X9K4P2',
+              tray_location: 'MAIN STORE', stock_type: 'RETAIL', quantity: 1, status: 'AVAILABLE', added_on: '2026-12-20',
+              legacy_barcode: '', legacy_id: ''
             },
             {
-              item_code: 'SL-101',
-              item_name: 'Silver Fancy Anklet Bulk Lot',
-              metal_type: 'Silver',
-              category: 'Anklet',
-              gross_wt: 450.0,
-              stone_wt: 0,
-              va_percent: 15,
-              making_charge: 20,
-              huid: '',
-              tray_location: 'SILVER-1',
-              stock_type: 'BULK',
-              quantity: 10
+              item_code: 'SAMPLE-2', item_name: 'SAMPLE ROW - delete before import', category: 'PAYALS', metal_type: 'Silver', purity: '75',
+              gross_wt: 42.5, stone_wt: 0, va_percent: 0, making_charge: 0, fixed_price: '', huid: '',
+              tray_location: 'MAIN STORE', stock_type: 'RETAIL', quantity: 1, status: 'AVAILABLE', added_on: '',
+              legacy_barcode: '', legacy_id: ''
+            },
+            {
+              item_code: 'SAMPLE-3', item_name: 'SAMPLE ROW (fixed price) - delete before import', category: '92.50 RING', metal_type: 'Silver', purity: '925',
+              gross_wt: 2.1, stone_wt: 0, va_percent: 0, making_charge: 0, fixed_price: 1100, huid: '',
+              tray_location: 'MAIN STORE', stock_type: 'RETAIL', quantity: 1, status: 'AVAILABLE', added_on: '',
+              legacy_barcode: '', legacy_id: ''
             }
           ]
         }
@@ -101,11 +103,12 @@ export default function ExcelPage() {
     const mapped = {};
     for (const tf of TARGET_FIELDS) {
       const srcCol = mapping[tf.key];
-      mapped[tf.key] = srcCol ? (tf.key === 'item_code' ? String(row.__text?.[srcCol] ?? row[srcCol]).trim() : row[srcCol]) : '';
+      mapped[tf.key] = srcCol ? (TEXT_FIELDS.includes(tf.key) ? String(row.__text?.[srcCol] ?? row[srcCol]).trim() : row[srcCol]) : '';
     }
     const gross = parseFloat(mapped.gross_wt) || 0;
     const stone = parseFloat(mapped.stone_wt) || 0;
-    const valid = Boolean(String(mapped.item_code).trim() && String(mapped.item_name).trim() && gross > 0);
+    const fixed = parseFloat(mapped.fixed_price) || 0;
+    const valid = Boolean(String(mapped.item_code).trim() && String(mapped.item_name).trim() && String(mapped.category).trim() && (gross > 0 || fixed > 0));
     return {
       ...mapped,
       _rowNum: idx + 1,

@@ -258,3 +258,123 @@ test('import: a full stock file (3,000 rows) goes in one upload', async () => {
   assert.equal(res.data.skippedCount, 0);
   assert.equal((await admin.get('/api/stock/next-code?category=Bangle')).data.nextCode, 'BG-3001');
 });
+
+// ---------------------------------------------------------------- legacy categories & series
+const next = async cat => (await admin.get(`/api/stock/next-code?category=${encodeURIComponent(cat)}`)).data.nextCode;
+
+test('categories: shop categories are seeded and continue the old tag series', async () => {
+  const cats = (await admin.get('/api/stock/categories')).data;
+  const names = cats.map(c => c.name);
+  for (const n of ['PAYALS', 'CHAIN', 'CHAIN 916', 'RING 916', '92.50 RING', 'THAGUDU ITEM', 'THALI ITEM 916', 'DOLLAR', 'STUD']) {
+    assert.ok(names.includes(n), `missing ${n}`);
+  }
+  assert.ok(!names.includes('Ring'), 'old default categories are hidden from the dropdown');
+  assert.equal(await next('PAYALS'), 'P1173');
+  assert.equal(await next('CHAIN'), 'C445');
+  assert.equal(await next('CHAIN 916'), 'C9012');
+  assert.equal(await next('RING 916'), 'R9081');
+  assert.equal(await next('92.50 RING'), '95R386'); // past the 92.50 rings held back for later
+  assert.equal(await next('payals'), 'P1173'); // any letter case
+  assert.equal((await admin.get('/api/stock/next-code?category=NOPE')).status, 404);
+});
+
+test('categories: silver and gold share a letter without ever colliding', async () => {
+  const s = await admin.post('/api/stock', item({ category: 'CHAIN', item_name: 'Silver chain', metal_type: undefined }));
+  assert.equal(s.status, 201);
+  assert.equal(s.data.item.item_code, 'C445');
+  assert.equal(s.data.item.metal_type, 'Silver'); // category default
+  const g = await admin.post('/api/stock', item({ category: 'CHAIN 916', item_name: 'Gold chain', metal_type: undefined }));
+  assert.equal(g.data.item.item_code, 'C9012');
+  assert.equal(g.data.item.metal_type, 'Gold 916');
+  assert.equal(g.data.nextCode, 'C9013');
+
+  // a gold tag typed in by hand moves only the gold counter
+  assert.equal((await admin.post('/api/stock', item({ category: 'CHAIN 916', item_code: 'C9020' }))).status, 201);
+  assert.equal(await next('CHAIN 916'), 'C9021');
+  assert.equal(await next('CHAIN'), 'C446');
+
+  // a number already taken by hand is skipped by the generator
+  assert.equal((await admin.post('/api/stock', item({ category: 'CHAIN', item_code: 'C446' }))).status, 201);
+  assert.equal(await next('CHAIN'), 'C447');
+});
+
+test('tags: same number without hyphen or with other padding is the same tag', async () => {
+  assert.equal((await admin.post('/api/stock', item({ category: 'PAYALS', item_code: 'P050' }))).status, 201);
+  for (const code of ['P50', 'P0050', 'P-050', 'p050 ']) {
+    const r = await admin.post('/api/stock', item({ category: 'PAYALS', item_code: code }));
+    assert.equal(r.status, 409, code);
+    assert.match(r.data.error, /P050/);
+  }
+  assert.equal((await admin.post('/api/stock', item({ category: '92.50 RING', item_code: '95R001' }))).status, 201);
+  assert.equal((await admin.post('/api/stock', item({ category: '92.50 RING', item_code: '95R1' }))).status, 409);
+  // the database itself refuses a second spelling, even bypassing the API
+  await assert.rejects(
+    srv.db.run(`INSERT INTO stock_items (item_code, metal_type, category, category_prefix, item_name) VALUES ('P0050', 'Silver', 'PAYALS', 'P', 'x')`),
+    /duplicate key/
+  );
+});
+
+test('import: legacy rows keep tag, name, weight, purity and price as given', async () => {
+  const rows = [
+    { item_code: 'P083', item_name: 'TEST PAYAL A', category: 'PAYALS', metal_type: 'Silver', purity: '5', gross_wt: 49.9, stone_wt: 0, legacy_barcode: '90000001', legacy_id: 'L-0001', added_on: '2026-08-19' },
+    { item_code: 'P391', item_name: 'TEST PAYAL B', category: 'PAYALS', metal_type: 'Silver', purity: '75', gross_wt: 177.8, stone_wt: 0.7, legacy_barcode: '90000002' },
+    { item_code: '95R002', item_name: '92 50 RING', category: '92.50 RING', metal_type: 'Silver', purity: '92.5', gross_wt: 2.4, fixed_price: 1300, legacy_barcode: '90000003' },
+    { item_code: 'GI001', item_name: 'TEST GIFT', category: 'GIFTED ITEM', gross_wt: '', fixed_price: 450 },
+    { item_code: 'E9018', item_name: 'EARRING 916', category: 'Earring 916', metal_type: 'Gold 916', purity: '916', gross_wt: 2.01, status: 'SOLD', added_on: '2026-08-13' },
+    { item_code: 'K001', item_name: 'Bad barcode', category: 'KADA', gross_wt: 5, legacy_barcode: '90000001' },
+    { item_code: 'X001', item_name: 'No such category', category: 'NOT A CATEGORY', gross_wt: 5 },
+    { item_code: 'J001', item_name: 'No weight no price', category: 'JIMMIKY', gross_wt: '' }
+  ];
+  const res = await admin.post('/api/excel/import', { rows });
+  assert.equal(res.status, 200);
+  assert.equal(res.data.inserted, 5);
+  assert.deepEqual(res.data.skipped.map(s => s.item_code), ['K001', 'X001', 'J001']);
+  assert.match(res.data.skipped[0].reason, /barcode 90000001 appears twice/);
+  assert.match(res.data.skipped[1].reason, /Unknown category/);
+
+  const p083 = await srv.db.one(`SELECT * FROM stock_items WHERE item_code = 'P083'`);
+  assert.equal(p083.purity, '5'); // kept as-is
+  assert.equal(p083.legacy_barcode, '90000001');
+  assert.equal(p083.legacy_id, 'L-0001');
+  assert.equal(p083.created_at.slice(0, 10), '2026-08-19');
+  const p391 = await srv.db.one(`SELECT gross_wt, stone_wt, net_wt FROM stock_items WHERE item_code = 'P391'`);
+  assert.deepEqual(p391, { gross_wt: 177.8, stone_wt: 0.7, net_wt: 177.1 });
+  const ring = (await admin.get('/api/stock/by-code/95R002')).data;
+  assert.equal(ring.fixed_price, 1300);
+  const gift = await srv.db.one(`SELECT gross_wt, fixed_price, metal_type FROM stock_items WHERE item_code = 'GI001'`);
+  assert.deepEqual(gift, { gross_wt: 0, fixed_price: 450, metal_type: 'Silver' });
+  const sold = await srv.db.one(`SELECT status, sold_at, category FROM stock_items WHERE item_code = 'E9018'`);
+  assert.equal(sold.status, 'SOLD');
+  assert.ok(sold.sold_at);
+  assert.equal(sold.category, 'EARRING 916'); // matched to the category list
+
+  // the sold tag is reserved: cannot be billed, cannot be typed again
+  const bill = await admin.post('/api/billing/bills', { items: [{ stock_item_id: (await admin.get('/api/stock/by-code/E9018')).data.id, item_code: 'E9018', item_name: 'x', net_wt: 2, line_total: 100 }] });
+  assert.equal(bill.status, 400);
+  assert.equal((await admin.post('/api/stock', item({ category: 'EARRING 916', item_code: 'E9018' }))).status, 409);
+
+  // loading the same file again adds nothing
+  const again = await admin.post('/api/excel/import', { rows });
+  assert.equal(again.data.inserted, 0);
+
+  // a legacy barcode can belong to one item only
+  const bc = await admin.post('/api/excel/import', { rows: [{ item_code: 'K002', item_name: 'x', category: 'KADA', gross_wt: 5, legacy_barcode: '90000002' }] });
+  assert.equal(bc.data.inserted, 0);
+  assert.match(bc.data.skipped[0].reason, /already belongs to P391/);
+});
+
+test('categories: only an admin can add one, and a prefix range can belong to one category only', async () => {
+  const owner = srv.client();
+  await owner.login('owner1', 'Owner#1234');
+  assert.equal((await owner.post('/api/stock/categories', { name: 'NOSE PIN', prefix: 'NP' })).status, 403);
+
+  const clash = await admin.post('/api/stock/categories', { name: 'COPPER CHAIN', prefix: 'C', series_start: 1, series_end: 500 });
+  assert.equal(clash.status, 409);
+  assert.match(clash.data.error, /already used by CHAIN/);
+  assert.equal((await admin.post('/api/stock/categories', { name: 'payals', prefix: 'PY' })).status, 409);
+
+  const np = await admin.post('/api/stock/categories', { name: 'Nose Pin 916', prefix: 'NP', metal_type: 'Gold 916', series_start: 9001, min_digits: 4 });
+  assert.equal(np.status, 201);
+  assert.equal(np.data.name, 'NOSE PIN 916');
+  assert.equal(np.data.next_code, 'NP9001');
+});

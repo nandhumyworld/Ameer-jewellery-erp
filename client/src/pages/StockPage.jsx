@@ -4,26 +4,26 @@ import { api } from '../lib/api';
 import { formatWt, formatINR } from '../lib/format';
 import TagPrintModal from '../components/TagPrintModal';
 
-const CATEGORIES = [
-  'Ring', 'Chain', 'Earring', 'Bangle', 'Necklace', 'Haram',
-  'Pendant', 'Bracelet', 'Mangalsutra', 'Anklet', 'Gold Coin', 'Silver Coin', 'Pooja Silver', 'Other'
-];
+const METALS = ['Gold 916', 'Gold 18K', 'Gold 24K', 'Silver'];
 
 export default function StockPage({ tagSettings, printerSettings }) {
   const [form, setForm] = useState({
     stock_type: 'RETAIL',
     metal_type: 'Gold 916',
-    category: 'Ring',
-    item_code: 'RG-001',
+    category: '',
+    item_code: '',
     item_name: '',
     gross_wt: '',
     stone_wt: '0',
     quantity: '1',
-    va_percent: '12',
+    va_percent: '0',
     making_charge: '0',
+    purity: '',
+    fixed_price: '',
     huid: '',
-    tray_location: 'TRAY-A1'
+    tray_location: 'MAIN STORE'
   });
+  const [categories, setCategories] = useState([]);
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -46,9 +46,30 @@ export default function StockPage({ tagSettings, printerSettings }) {
   const itemNameRef = useRef(null);
 
   const loadNextCode = async (cat) => {
+    if (!cat) return;
     try {
       const res = await api.get(`/api/stock/next-code?category=${encodeURIComponent(cat)}`);
-      setForm(f => ({ ...f, item_code: res.nextCode }));
+      setForm(f => ({ ...f, item_code: res.nextCode || '' }));
+    } catch {
+      // ignore
+    }
+  };
+
+  const applyCategory = (c) => {
+    setForm(f => ({
+      ...f,
+      category: c.name,
+      metal_type: c.metal_type || f.metal_type,
+      va_percent: String(Number(c.default_va_percent) || 0)
+    }));
+    loadNextCode(c.name);
+  };
+
+  const loadCategories = async () => {
+    try {
+      const list = await api.get('/api/stock/categories');
+      setCategories(list);
+      if (list.length) applyCategory(list[0]);
     } catch {
       // ignore
     }
@@ -87,7 +108,7 @@ export default function StockPage({ tagSettings, printerSettings }) {
   };
 
   useEffect(() => {
-    loadNextCode(form.category);
+    loadCategories();
     loadFilters();
   }, []);
 
@@ -100,9 +121,9 @@ export default function StockPage({ tagSettings, printerSettings }) {
   const stoneNum = parseFloat(form.stone_wt) || 0;
   const netWt = Math.max(0, grossNum - stoneNum);
 
-  const handleCategoryChange = (cat) => {
-    setForm(f => ({ ...f, category: cat }));
-    loadNextCode(cat);
+  const handleCategoryChange = (name) => {
+    const c = categories.find(x => x.name === name);
+    if (c) applyCategory(c);
   };
 
   const handleSaveAndPrint = async (e) => {
@@ -112,8 +133,9 @@ export default function StockPage({ tagSettings, printerSettings }) {
     try {
       const res = await api.post('/api/stock', {
         ...form,
-        gross_wt: parseFloat(form.gross_wt),
+        gross_wt: parseFloat(form.gross_wt) || 0,
         stone_wt: parseFloat(form.stone_wt) || 0,
+        fixed_price: form.fixed_price === '' ? null : parseFloat(form.fixed_price),
         quantity: form.stock_type === 'BULK' ? Math.max(1, parseInt(form.quantity, 10) || 1) : 1,
         va_percent: parseFloat(form.va_percent) || 0,
         making_charge: parseFloat(form.making_charge) || 0
@@ -126,6 +148,7 @@ export default function StockPage({ tagSettings, printerSettings }) {
         gross_wt: '',
         stone_wt: '0',
         quantity: f.stock_type === 'BULK' ? '10' : '1',
+        fixed_price: '',
         huid: ''
       }));
       loadStock(1);
@@ -193,10 +216,7 @@ export default function StockPage({ tagSettings, printerSettings }) {
               onChange={e => setForm(f => ({ ...f, metal_type: e.target.value }))}
               className="w-full px-2.5 py-2 text-sm border border-stone-300 rounded-lg bg-white focus:ring-2 focus:ring-amber-500 outline-none"
             >
-              <option>Gold 916</option>
-              <option>Gold 18K</option>
-              <option>Gold 24K</option>
-              <option>Silver</option>
+              {(METALS.includes(form.metal_type) ? METALS : [form.metal_type, ...METALS]).map(m => <option key={m}>{m}</option>)}
             </select>
           </div>
 
@@ -207,8 +227,19 @@ export default function StockPage({ tagSettings, printerSettings }) {
               onChange={e => handleCategoryChange(e.target.value)}
               className="w-full px-2.5 py-2 text-sm border border-stone-300 rounded-lg bg-white focus:ring-2 focus:ring-amber-500 outline-none"
             >
-              {CATEGORIES.map(c => <option key={c}>{c}</option>)}
+              {categories.map(c => <option key={c.id} value={c.name}>{c.name} ({c.prefix})</option>)}
             </select>
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-semibold text-stone-600 mb-1">Purity</label>
+            <input
+              type="text"
+              placeholder="916 / 925 / 75"
+              value={form.purity}
+              onChange={e => setForm(f => ({ ...f, purity: e.target.value }))}
+              className="w-full px-2.5 py-2 text-sm border border-stone-300 rounded-lg focus:ring-2 focus:ring-amber-500 outline-none"
+            />
           </div>
 
           <div>
@@ -236,12 +267,12 @@ export default function StockPage({ tagSettings, printerSettings }) {
           </div>
 
           <div>
-            <label className="block text-[11px] font-semibold text-stone-600 mb-1">Gross Wt (g) *</label>
+            <label className="block text-[11px] font-semibold text-stone-600 mb-1">Gross Wt (g) {form.fixed_price ? '' : '*'}</label>
             <input
               type="number"
               step="0.001"
-              min="0.001"
-              required
+              min={form.fixed_price ? '0' : '0.001'}
+              required={!form.fixed_price}
               placeholder="0.000"
               value={form.gross_wt}
               onChange={e => setForm(f => ({ ...f, gross_wt: e.target.value }))}
@@ -288,6 +319,19 @@ export default function StockPage({ tagSettings, printerSettings }) {
               min="0"
               value={form.making_charge}
               onChange={e => setForm(f => ({ ...f, making_charge: e.target.value }))}
+              className="w-full px-2.5 py-2 text-sm border border-stone-300 rounded-lg focus:ring-2 focus:ring-amber-500 outline-none"
+            />
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-semibold text-stone-600 mb-1">Fixed Price (₹, optional)</label>
+            <input
+              type="number"
+              step="1"
+              min="0"
+              placeholder="by weight"
+              value={form.fixed_price}
+              onChange={e => setForm(f => ({ ...f, fixed_price: e.target.value }))}
               className="w-full px-2.5 py-2 text-sm border border-stone-300 rounded-lg focus:ring-2 focus:ring-amber-500 outline-none"
             />
           </div>
@@ -495,12 +539,16 @@ export default function StockPage({ tagSettings, printerSettings }) {
                     )}
                   </td>
                   <td className="px-3 py-2 font-medium text-stone-800">{item.item_name}</td>
-                  <td className="px-3 py-2 text-stone-600">{item.metal_type} · {item.category}</td>
+                  <td className="px-3 py-2 text-stone-600">
+                    {item.metal_type}{item.purity ? ` (${item.purity})` : ''} · {item.category}
+                  </td>
                   <td className="px-3 py-2 text-right">{Number(item.gross_wt).toFixed(3)}</td>
                   <td className="px-3 py-2 text-right text-stone-500">{Number(item.stone_wt).toFixed(3)}</td>
                   <td className="px-3 py-2 text-right font-bold text-stone-900">{Number(item.net_wt).toFixed(3)} g</td>
                   <td className="px-3 py-2 text-right text-stone-600">
-                    {item.va_percent}% {item.making_charge > 0 ? `+ ${formatINR(item.making_charge)}` : ''}
+                    {item.fixed_price
+                      ? <span className="font-semibold text-emerald-800">Fixed {formatINR(item.fixed_price)}</span>
+                      : <>{item.va_percent}% {item.making_charge > 0 ? `+ ${formatINR(item.making_charge)}` : ''}</>}
                   </td>
                   <td className="px-3 py-2 font-mono text-stone-700">{item.huid || '—'}</td>
                   <td className="px-3 py-2">

@@ -1,12 +1,22 @@
 const express = require('express');
 const { db } = require('../db');
 const { requireFeature } = require('../auth');
-const { findTagOwner, tagTakenMessage, normalizeCode, cleanPrefix, CATEGORY_PREFIXES } = require('./stock');
+const { findTagOwner, tagTakenMessage, normalizeCode, findCategory, optionalMoney, optionalText, TAG_RE, STATUSES } = require('./stock');
 
 const router = express.Router();
 
+// added_on: YYYY-MM-DD (or a full timestamp) -> stored as that day, noon IST.
+function parseAddedOn(v) {
+  const s = String(v ?? '').trim();
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return null;
+  const d = new Date(`${m[1]}-${m[2]}-${m[3]}T12:00:00+05:30`);
+  return Number.isNaN(d.getTime()) ? null : `${m[1]}-${m[2]}-${m[3]} 12:00:00+05:30`;
+}
+
 // Import stock rows with their EXISTING tag numbers (e.g. from the client's old tagging app).
-// Every tag that already exists - active or retired, any zero-padding - is skipped and reported.
+// Every tag that already exists - active or retired, in any spelling - is skipped and reported.
+// Purity, price and weight are stored exactly as given (no clean-up rules yet).
 router.post('/import', requireFeature('EXCEL'), async (req, res) => {
   const { rows = [] } = req.body || {};
   if (!Array.isArray(rows) || !rows.length) {
@@ -18,6 +28,8 @@ router.post('/import', requireFeature('EXCEL'), async (req, res) => {
     let inserted = 0;
     const skipped = [];
     const seenInFile = new Map();
+    const seenBarcode = new Map();
+    const catCache = new Map();
 
     for (let i = 0; i < rows.length; i++) {
       const r = rows[i];
@@ -27,9 +39,11 @@ router.post('/import', requireFeature('EXCEL'), async (req, res) => {
       const gross = Number(parseFloat(r.gross_wt) || 0);
       const stone = Number(parseFloat(r.stone_wt) || 0);
       const net = Number(Math.max(0, gross - stone).toFixed(3));
+      const fixedPrice = optionalMoney(r.fixed_price);
+      const barcode = optionalText(r.legacy_barcode);
 
-      if (!code || !name || gross <= 0) {
-        skipped.push({ row: rowNum, item_code: code || 'N/A', reason: 'Missing tag number, name, or valid gross weight' });
+      if (!code || !name || (gross <= 0 && fixedPrice === null)) {
+        skipped.push({ row: rowNum, item_code: code || 'N/A', reason: 'Missing tag number, name, or gross weight (weight may be blank only with a fixed price)' });
         continue;
       }
       if (!/^[A-Z0-9][A-Z0-9/_-]{0,39}$/.test(code)) {
@@ -48,22 +62,51 @@ router.post('/import', requireFeature('EXCEL'), async (req, res) => {
         continue;
       }
 
-      const category = String(r.category || 'Ring').trim();
-      const prefix = code.includes('-') ? cleanPrefix(code.split('-')[0]) : cleanPrefix(CATEGORY_PREFIXES[category] || 'IT');
+      const catKey = String(r.category || '').trim().toUpperCase();
+      if (!catCache.has(catKey)) catCache.set(catKey, await findCategory(t, r.category));
+      const cat = catCache.get(catKey);
+      if (!cat) {
+        skipped.push({ row: rowNum, item_code: code, reason: `Unknown category "${String(r.category || '').trim()}" - add it under Categories first` });
+        continue;
+      }
+
+      const status = String(r.status || 'AVAILABLE').trim().toUpperCase();
+      if (!STATUSES.includes(status)) {
+        skipped.push({ row: rowNum, item_code: code, reason: `Unknown status "${r.status}"` });
+        continue;
+      }
+
+      if (barcode) {
+        if (seenBarcode.has(barcode)) {
+          skipped.push({ row: rowNum, item_code: code, reason: `Legacy barcode ${barcode} appears twice in this file (first at row ${seenBarcode.get(barcode)})` });
+          continue;
+        }
+        seenBarcode.set(barcode, rowNum);
+        const bOwner = await t.one(`SELECT item_code FROM stock_items WHERE legacy_barcode = ?`, [barcode]);
+        if (bOwner) {
+          skipped.push({ row: rowNum, item_code: code, reason: `Legacy barcode ${barcode} already belongs to ${bOwner.item_code}` });
+          continue;
+        }
+      }
+
+      const addedOn = parseAddedOn(r.added_on);
       const created = await t.one(
         `INSERT INTO stock_items (
            item_code, stock_type, metal_type, category, category_prefix, item_name,
            gross_wt, stone_wt, net_wt, quantity, va_percent, making_charge,
-           huid, tray_location, status, created_by
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'AVAILABLE', ?)
+           huid, tray_location, status, created_by,
+           purity, fixed_price, legacy_barcode, legacy_id, created_at, sold_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                   COALESCE(?::timestamptz, now()),
+                   CASE WHEN ? = 'SOLD' THEN COALESCE(?::timestamptz, now()) END)
          ON CONFLICT DO NOTHING
          RETURNING id`,
         [
           code,
           String(r.stock_type || 'RETAIL').toUpperCase() === 'BULK' ? 'BULK' : 'RETAIL',
-          String(r.metal_type || 'Gold 916').trim(),
-          category,
-          prefix,
+          String(r.metal_type || '').trim() || cat.metal_type,
+          cat.name,
+          (code.match(TAG_RE) || [])[1] || cat.prefix,
           name,
           Number(gross.toFixed(3)),
           Number(stone.toFixed(3)),
@@ -73,7 +116,15 @@ router.post('/import', requireFeature('EXCEL'), async (req, res) => {
           Number(parseFloat(r.making_charge) || 0),
           String(r.huid || '').trim().toUpperCase(),
           String(r.tray_location || 'TRAY-A1').trim().toUpperCase(),
-          `import:${req.user.username}`
+          status,
+          `import:${req.user.username}`,
+          String(r.purity ?? '').trim(),
+          fixedPrice,
+          barcode,
+          optionalText(r.legacy_id),
+          addedOn,
+          status,
+          addedOn
         ]
       );
       if (created) inserted++;

@@ -25,3 +25,6 @@ backups/*.db
 
 # Tool output
 .playwright-mcp/
+
+# Client stock data (never commit)
+stocks_import/
