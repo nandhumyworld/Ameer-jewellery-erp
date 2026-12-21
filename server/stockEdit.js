@@ -2,7 +2,9 @@
 // and by the Excel "update existing items" upload, so both behave exactly the same.
 // The tag number is never editable. Sold and retired items are locked.
 
-const { parseMetal, normalizeGoldPurity, goldPurityMessage, unknownMetalMessage, imitationPriceError } = require('./metal');
+const {
+  parseMetal, normalizeGoldPurity, goldPurityMessage, unknownMetalMessage, categoryMetalMessage, imitationPriceError
+} = require('./metal');
 
 // Statuses an edit may set. SOLD only comes from billing.
 const EDIT_STATUSES = ['AVAILABLE', 'AT_KARIGAR', 'POLISH', 'DISPLAY'];
@@ -154,6 +156,15 @@ async function planEdit(existing, patch, findCategory) {
     const karat = parseMetal(patch.metal_type)?.karat;
     if (karat) values.purity = karat;
   }
+  // Metal and category must agree, checked when either is being changed (old rows are left alone otherwise).
+  const touches = f => Object.prototype.hasOwnProperty.call(patch, f) && !sameValue(f, existing[f], values[f]);
+  if (touches('metal_type') || touches('category')) {
+    const cat = await findCategory(values.category);
+    const catMetal = cat ? parseMetal(cat.metal_type)?.metal : null;
+    const itemMetal = parseMetal(values.metal_type)?.metal;
+    if (catMetal && itemMetal && catMetal !== itemMetal) throw new EditError(categoryMetalMessage(cat, catMetal));
+  }
+
   if (values.metal_type === 'Gold') {
     const gold = normalizeGoldPurity(values.purity);
     if (!gold) throw new EditError(goldPurityMessage(values.purity));

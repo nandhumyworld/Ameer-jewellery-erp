@@ -50,8 +50,12 @@ export default function StockEditModal({ item, categories = [], onClose, onSaved
   const currentNote = (saved?.item ?? item).lot_check || '';
   const isLot = item.stock_type === 'BULK';
   const net = Math.max(0, (parseFloat(form.gross_wt) || 0) - (parseFloat(form.stone_wt) || 0));
-  const catNames = categories.map(c => c.name);
-  const catOptions = catNames.includes(form.category) ? categories : [{ id: 'cur', name: form.category, prefix: '' }, ...categories];
+  // Only the categories of the item's metal (plus its current one, even if it is hidden or another metal).
+  const metalOf = m => String(m || '').split(' ')[0];
+  const sameMetal = categories.filter(c => c.metal_type === metalOf(form.metal_type));
+  const catOptions = sameMetal.some(c => c.name === form.category)
+    ? sameMetal
+    : [{ id: 'cur', name: form.category, prefix: '' }, ...sameMetal];
 
   const handleSave = async (e) => {
     e.preventDefault();

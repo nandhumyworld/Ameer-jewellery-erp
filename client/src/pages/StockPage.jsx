@@ -6,6 +6,7 @@ import { todayLocal } from '../lib/shop';
 import TagPrintModal from '../components/TagPrintModal';
 import StockEditModal, { StockHistoryModal } from '../components/StockEditModal';
 import PurityInput from '../components/PurityInput';
+import AddCategoryModal from '../components/AddCategoryModal';
 
 const EDIT_SHEET_HELP = [
   { Step: 1, What: 'Change the cells you need on the Edit_Stock sheet. Save the file as .xlsx.' },
@@ -18,6 +19,8 @@ const EDIT_SHEET_HELP = [
 
 export default function StockPage({ tagSettings, printerSettings, user }) {
   const canEdit = user?.role === 'ADMIN' || (user?.features || []).includes('STOCK_EDIT');
+  const canAddCategory = user?.role === 'ADMIN' || (user?.features || []).includes('CATEGORY_ADD');
+  const [addingCategory, setAddingCategory] = useState(false);
   const [form, setForm] = useState({
     stock_type: 'RETAIL',
     metal_type: 'Gold',
@@ -84,14 +87,29 @@ export default function StockPage({ tagSettings, printerSettings, user }) {
     loadNextCode(c.name);
   };
 
-  const loadCategories = async () => {
+  // Each category belongs to one metal; the list shows only the chosen metal's categories.
+  const metalCategories = categories.filter(c => c.metal_type === form.metal_type);
+
+  const clearCategory = () => setForm(f => ({ ...f, category: '', item_code: '' }));
+
+  const loadCategories = async (selectName = null) => {
     try {
       const list = await api.get('/api/stock/categories');
       setCategories(list);
-      if (list.length) applyCategory(list[0]);
+      const pick = selectName
+        ? list.find(c => c.name === selectName)
+        : list.find(c => c.metal_type === form.metal_type) || list[0];
+      if (pick) applyCategory(pick);
     } catch {
       // ignore
     }
+  };
+
+  const handleMetalChange = (metal) => {
+    setForm(f => ({ ...f, metal_type: metal, purity: '' }));
+    const first = categories.find(c => c.metal_type === metal);
+    if (first) applyCategory(first);
+    else clearCategory();
   };
 
   const loadFilters = async () => {
@@ -315,22 +333,38 @@ export default function StockPage({ tagSettings, printerSettings, user }) {
             <label className="block text-[11px] font-semibold text-stone-600 mb-1">Metal Type</label>
             <select
               value={form.metal_type}
-              onChange={e => setForm(f => ({ ...f, metal_type: e.target.value }))}
+              onChange={e => handleMetalChange(e.target.value)}
               className="w-full px-2.5 py-2 text-sm border border-stone-300 rounded-lg bg-white focus:ring-2 focus:ring-amber-500 outline-none"
             >
-              {(METALS.includes(form.metal_type) ? METALS : [form.metal_type, ...METALS]).map(m => <option key={m}>{m}</option>)}
+              {METALS.map(m => <option key={m}>{m}</option>)}
             </select>
           </div>
 
           <div>
             <label className="block text-[11px] font-semibold text-stone-600 mb-1">Category</label>
-            <select
-              value={form.category}
-              onChange={e => handleCategoryChange(e.target.value)}
-              className="w-full px-2.5 py-2 text-sm border border-stone-300 rounded-lg bg-white focus:ring-2 focus:ring-amber-500 outline-none"
-            >
-              {categories.map(c => <option key={c.id} value={c.name}>{c.name} ({c.prefix})</option>)}
-            </select>
+            <div className="flex gap-1">
+              <select
+                required
+                value={form.category}
+                onChange={e => handleCategoryChange(e.target.value)}
+                className="w-full min-w-0 px-2.5 py-2 text-sm border border-stone-300 rounded-lg bg-white focus:ring-2 focus:ring-amber-500 outline-none"
+              >
+                {metalCategories.length === 0 && (
+                  <option value="">{canAddCategory ? 'No categories - press +' : 'No categories yet'}</option>
+                )}
+                {metalCategories.map(c => <option key={c.id} value={c.name}>{c.name} ({c.prefix})</option>)}
+              </select>
+              {canAddCategory && (
+                <button
+                  type="button"
+                  onClick={() => setAddingCategory(true)}
+                  title={`Add a ${form.metal_type} category`}
+                  className="shrink-0 px-2 border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 rounded-lg cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                </button>
+              )}
+            </div>
           </div>
 
           <div>
@@ -849,6 +883,16 @@ export default function StockPage({ tagSettings, printerSettings, user }) {
           onSaved={afterItemSaved}
           onPrint={it => setPrintItem(it)}
           onHistory={it => setHistoryItem(it)}
+        />
+      )}
+      {addingCategory && (
+        <AddCategoryModal
+          metal={form.metal_type}
+          onClose={() => setAddingCategory(false)}
+          onCreated={c => {
+            setAddingCategory(false);
+            loadCategories(c.name);
+          }}
         />
       )}
       {historyItem && <StockHistoryModal item={historyItem} onClose={() => setHistoryItem(null)} />}

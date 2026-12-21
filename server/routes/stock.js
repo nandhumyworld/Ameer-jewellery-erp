@@ -2,7 +2,9 @@ const express = require('express');
 const { db } = require('../db');
 const { requireFeature } = require('../auth');
 const { planEdit, applyEdit, EditError } = require('../stockEdit');
-const { parseMetal, resolveMetal, unknownMetalMessage, imitationPriceError } = require('../metal');
+const {
+  parseMetal, resolveMetal, normalizeGoldPurity, goldPurityMessage, unknownMetalMessage, imitationPriceError
+} = require('../metal');
 
 const router = express.Router();
 
@@ -107,42 +109,77 @@ router.get('/categories', async (req, res) => {
   res.json(cats);
 });
 
-// Add a category (admin only). Prefix + number range may not overlap another category,
-// and the counter starts above every tag that already uses this prefix in the range.
+// Codes already taken: by any category (any metal, active or hidden) or by tags already in stock.
+async function takenPrefixes(runner) {
+  const rows = await runner.all(
+    `SELECT prefix AS p FROM stock_categories
+     UNION SELECT substring(item_code from '^([0-9]*[A-Z]+)-{0,1}[0-9]{1,15}$') FROM stock_items
+      WHERE item_code ~ '^[0-9]*[A-Z]+-{0,1}[0-9]{1,15}$'`
+  );
+  return new Set(rows.map(r => r.p).filter(Boolean));
+}
+
+// A free 2-4 letter code from the name: initials, then the start of the name, then other letters.
+// "NOSE PIN" -> NP, "BANGLE" -> BA (or BAN, BANG ...), "92.50 RING" -> RI ...
+function generatePrefix(name, taken) {
+  const words = String(name).toUpperCase().split(/[^A-Z0-9]+/).map(w => w.replace(/[^A-Z]/g, '')).filter(Boolean);
+  const letters = words.join('');
+  if (!letters) return null;
+  const tries = [];
+  const initials = words.map(w => w[0]).join('');
+  if (initials.length >= 2) tries.push(initials.slice(0, 4));
+  for (let n = 2; n <= 4; n++) tries.push(letters.slice(0, n));
+  if (words.length > 1) for (let n = 2; n <= 3; n++) tries.push(words[0][0] + words[words.length - 1].slice(0, n));
+  for (const c of letters.slice(1)) tries.push(letters[0] + c);
+  for (const c of letters.slice(2)) tries.push(letters.slice(0, 2) + c);
+  const AZ = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  for (const a of AZ) for (const c of AZ) tries.push(letters[0] + a + c);
+  return tries.find(p => p.length >= 2 && p.length <= 4 && !taken.has(p)) || null;
+}
+
+const canAddCategory = user => user && (user.role === 'ADMIN' || (user.features || []).includes('CATEGORY_ADD'));
+
+// Add a category: Admin, or a role the admin gave "Add Categories". No two categories may share a
+// name or a code; an empty code is generated from the name. Gold numbers from 9001 (4 digits) like
+// the existing gold tags, silver and imitation from 001. The counter starts above any tag that
+// already uses the code.
 router.post('/categories', async (req, res) => {
-  if (req.user.role !== 'ADMIN') return res.status(403).json({ error: 'Only an admin can add categories' });
+  if (!canAddCategory(req.user)) return res.status(403).json({ error: 'Your role may not add categories. Ask the admin.' });
   const b = req.body || {};
   const name = String(b.name || '').trim().toUpperCase().replace(/\s+/g, ' ');
-  const prefix = cleanPrefix(b.prefix);
-  const codeStyle = b.code_style === 'HYPHEN' ? 'HYPHEN' : 'PLAIN';
-  const minDigits = Math.min(8, Math.max(1, parseInt(b.min_digits, 10) || 3));
-  const start = Math.max(1, parseInt(b.series_start, 10) || 1);
-  const end = b.series_end === undefined || b.series_end === null || String(b.series_end).trim() === ''
-    ? null : parseInt(b.series_end, 10);
+  const givenPrefix = cleanPrefix(b.prefix);
   if (!name) return res.status(400).json({ error: 'Category name is required' });
-  if (!/^[0-9]*[A-Z]+$/.test(prefix)) return res.status(400).json({ error: 'Prefix must be letters (digits allowed only in front, e.g. 95R)' });
-  if (end !== null && (!Number.isFinite(end) || end < start)) return res.status(400).json({ error: 'Series end must be after series start' });
+  if (givenPrefix && !/^[0-9]*[A-Z]+$/.test(givenPrefix)) return res.status(400).json({ error: 'Code must be letters (digits allowed only in front, e.g. 95R)' });
+  if (givenPrefix && (givenPrefix.length < 2 || givenPrefix.length > 4)) return res.status(400).json({ error: 'Code must be 2 to 4 characters' });
   const catMetal = parseMetal(b.metal_type || 'Gold');
   if (!catMetal) return res.status(400).json({ error: unknownMetalMessage(b.metal_type) });
-  const catPurity = String(b.default_purity ?? '').trim() || catMetal.karat;
+  let catPurity = String(b.default_purity ?? '').trim() || catMetal.karat;
+  if (catMetal.metal === 'Gold') {
+    catPurity = normalizeGoldPurity(catPurity || '916');
+    if (!catPurity) return res.status(400).json({ error: goldPurityMessage(b.default_purity) });
+  }
+  const isGold = catMetal.metal === 'Gold';
+  const codeStyle = b.code_style === 'HYPHEN' ? 'HYPHEN' : 'PLAIN';
+  const minDigits = Math.min(8, Math.max(1, parseInt(b.min_digits, 10) || (isGold ? 4 : 3)));
+  const start = Math.max(1, parseInt(b.series_start, 10) || (isGold ? 9001 : 1));
+  const end = b.series_end === undefined || b.series_end === null || String(b.series_end).trim() === ''
+    ? null : parseInt(b.series_end, 10);
+  if (end !== null && (!Number.isFinite(end) || end < start)) return res.status(400).json({ error: 'Series end must be after series start' });
 
   try {
     const created = await db.tx(async t => {
       await db.lock(t, 'stock_categories');
       const same = await findCategory(t, name);
       if (same && (same.is_active || same.name === name)) {
-        const e = new Error(`Category "${name}" already exists`); e.status = 409; throw e;
+        const e = new Error(`Category "${name}" already exists (${same.metal_type})`); e.status = 409; throw e;
       }
-      const clash = await t.one(
-        `SELECT name FROM stock_categories
-          WHERE prefix = ? AND series_start <= COALESCE(?::BIGINT, 9223372036854775807)
-            AND COALESCE(series_end, 9223372036854775807) >= ?::BIGINT
-          LIMIT 1`,
-        [prefix, end, start]
-      );
-      if (clash) {
-        const e = new Error(`Prefix ${prefix} with numbers ${start}-${end ?? '...'} is already used by ${clash.name}`);
-        e.status = 409; throw e;
+      let prefix = givenPrefix;
+      if (prefix) {
+        const owner = await t.one(`SELECT name FROM stock_categories WHERE prefix = ? ORDER BY is_active DESC LIMIT 1`, [prefix]);
+        if (owner) { const e = new Error(`Code ${prefix} is already used by ${owner.name}`); e.status = 409; throw e; }
+      } else {
+        prefix = generatePrefix(name, await takenPrefixes(t));
+        if (!prefix) { const e = new Error('Could not make a code from this name. Type a 2-4 letter code.'); e.status = 400; throw e; }
       }
       const used = await t.one(
         `SELECT COALESCE(MAX((substring(item_code from '^[0-9]*[A-Z]+-{0,1}([0-9]{1,15})$'))::BIGINT), 0) AS hi

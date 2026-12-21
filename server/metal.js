@@ -38,6 +38,9 @@ function normalizeGoldPurity(raw) {
 const goldPurityMessage = raw =>
   `Gold purity must be 916, 18K or 24K${String(raw ?? '').trim() ? ` (got "${String(raw).trim()}")` : ''}`;
 
+// Each category belongs to one metal; an item's metal must match its category.
+const categoryMetalMessage = (category, catMetal) => `Category ${category.name} is for ${catMetal} items`;
+
 const unknownMetalMessage = raw => `Unknown metal "${String(raw ?? '').trim()}". Use Gold, Silver or Imitation.`;
 
 // Metal + purity for a new item. Purity typed by the user wins; otherwise the karat from an
@@ -46,7 +49,9 @@ function resolveMetal(rawMetal, rawPurity, category) {
   const parsed = parseMetal(rawMetal || (category && category.metal_type));
   if (!parsed) return { error: unknownMetalMessage(rawMetal || (category && category.metal_type)) };
   const typed = String(rawPurity ?? '').trim();
-  const fromCategory = category && parseMetal(category.metal_type)?.metal === parsed.metal ? String(category.default_purity || '') : '';
+  const catMetal = category ? parseMetal(category.metal_type)?.metal : null;
+  if (catMetal && catMetal !== parsed.metal) return { error: categoryMetalMessage(category, catMetal) };
+  const fromCategory = catMetal ? String(category.default_purity || '') : '';
   const purity = typed || parsed.karat || fromCategory;
   if (parsed.metal !== 'Gold') return { metal: parsed.metal, purity };
   const gold = normalizeGoldPurity(purity);
@@ -60,5 +65,5 @@ function imitationPriceError(metal, fixedPrice) {
 
 module.exports = {
   METALS, GOLD_PURITIES, parseMetal, resolveMetal, karatFrom, normalizeGoldPurity, goldPurityMessage,
-  unknownMetalMessage, imitationPriceError
+  unknownMetalMessage, categoryMetalMessage, imitationPriceError
 };

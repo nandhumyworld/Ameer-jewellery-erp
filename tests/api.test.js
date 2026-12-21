@@ -19,7 +19,8 @@ after(async () => {
   await srv.close();
 });
 
-const item = (over = {}) => ({ item_name: 'Test Ring', category: 'Ring', metal_type: 'Gold 916', gross_wt: 5, stone_wt: 0.5, va_percent: 12, ...over });
+// Metal left out: the category decides (an item's metal must match its category).
+const item = (over = {}) => ({ item_name: 'Test Ring', category: 'Ring', gross_wt: 5, stone_wt: 0.5, va_percent: 12, ...over });
 
 // ---------------------------------------------------------------- auth
 test('auth: API is closed without login, bad password rejected, first admin must change password', async () => {
@@ -364,14 +365,15 @@ test('import: legacy rows keep tag, name, weight, purity and price as given', as
   assert.match(bc.data.skipped[0].reason, /already belongs to P391/);
 });
 
-test('categories: only an admin can add one, and a prefix range can belong to one category only', async () => {
-  const owner = srv.client();
-  await owner.login('owner1', 'Owner#1234');
-  assert.equal((await owner.post('/api/stock/categories', { name: 'NOSE PIN', prefix: 'NP' })).status, 403);
+test('categories: staff can not add one by default, and a code can belong to one category only', async () => {
+  await admin.post('/api/users', { username: 'catstaff0', full_name: 'Cat Staff', role: 'STAFF', password: 'Staff#1234' });
+  const staff = srv.client();
+  await staff.login('catstaff0', 'Staff#1234');
+  assert.equal((await staff.post('/api/stock/categories', { name: 'NOSE PIN', prefix: 'NP' })).status, 403);
 
-  const clash = await admin.post('/api/stock/categories', { name: 'COPPER CHAIN', prefix: 'C', series_start: 1, series_end: 500 });
+  const clash = await admin.post('/api/stock/categories', { name: 'COPPER CHAIN', prefix: 'TI', metal_type: 'Silver' });
   assert.equal(clash.status, 409);
-  assert.match(clash.data.error, /already used by CHAIN/);
+  assert.match(clash.data.error, /Code TI is already used by THAGUDU ITEM|Code TI is already used by THALI ITEM 916/);
   assert.equal((await admin.post('/api/stock/categories', { name: 'payals', prefix: 'PY' })).status, 409);
 
   const np = await admin.post('/api/stock/categories', { name: 'Nose Pin 916', prefix: 'NP', metal_type: 'Gold 916', series_start: 9001, min_digits: 4 });
@@ -660,15 +662,21 @@ test('metal: only Gold, Silver or Imitation; the karat lives in purity; imitatio
   assert.equal(bad.status, 400);
   assert.match(bad.data.error, /Gold, Silver or Imitation/);
 
-  // imitation: never by weight
-  const noPrice = await admin.post('/api/stock', item({ category: 'RING 916', metal_type: 'Imitation', item_name: 'AD ring' }));
+  // imitation: its own categories, never by weight
+  const imiCat = await admin.post('/api/stock/categories', { name: 'Imitation Ring', metal_type: 'Imitation' });
+  assert.equal(imiCat.status, 201);
+  assert.deepEqual([imiCat.data.metal_type, imiCat.data.prefix, imiCat.data.next_code], ['Imitation', 'IR', 'IR001']);
+  const wrongCat = await admin.post('/api/stock', item({ category: 'RING 916', metal_type: 'Imitation', fixed_price: 300 }));
+  assert.equal(wrongCat.status, 400);
+  assert.match(wrongCat.data.error, /Category RING 916 is for Gold items/);
+  const noPrice = await admin.post('/api/stock', item({ category: 'IMITATION RING', metal_type: 'Imitation', item_name: 'AD ring' }));
   assert.equal(noPrice.status, 400);
   assert.match(noPrice.data.error, /fixed sale price/);
-  const imi = await admin.post('/api/stock', item({ category: 'RING 916', metal_type: 'imitation', item_name: 'AD ring', purity: '', fixed_price: 450, gross_wt: '' }));
+  const imi = await admin.post('/api/stock', item({ category: 'IMITATION RING', metal_type: 'imitation', item_name: 'AD ring', purity: '', fixed_price: 450, gross_wt: '' }));
   assert.equal(imi.status, 201);
   assert.equal(imi.data.item.metal_type, 'Imitation');
   assert.equal(imi.data.item.fixed_price, 450);
-  const batch = await admin.post('/api/stock/batch', { category: 'RING 916', metal_type: 'Imitation', item_name: 'AD set', pieces: [{ gross_wt: 1 }] });
+  const batch = await admin.post('/api/stock/batch', { category: 'IMITATION RING', metal_type: 'Imitation', item_name: 'AD set', pieces: [{ gross_wt: 1 }] });
   assert.equal(batch.status, 400);
   assert.match(batch.data.error, /Piece 1: Imitation items need a fixed sale price/);
 
@@ -686,9 +694,12 @@ test('metal: only Gold, Silver or Imitation; the karat lives in purity; imitatio
   const badKarat = await admin.patch(`/api/stock/${k18.data.item.id}`, { purity: '75' });
   assert.equal(badKarat.status, 400);
   assert.match(badKarat.data.error, /Gold purity must be/);
-  const e2 = await admin.patch(`/api/stock/${k18.data.item.id}`, { metal_type: 'Imitation' });
+  const e2 = await admin.patch(`/api/stock/${k18.data.item.id}`, { metal_type: 'Imitation', category: 'IMITATION RING' });
   assert.equal(e2.status, 400);
   assert.match(e2.data.error, /fixed sale price/);
+  const e3 = await admin.patch(`/api/stock/${k18.data.item.id}`, { category: 'PAYALS' });
+  assert.equal(e3.status, 400);
+  assert.match(e3.data.error, /Category PAYALS is for Silver items/);
   assert.equal((await admin.patch(`/api/stock/${imi.data.item.id}`, { fixed_price: '' })).status, 400);
 
   // Excel import: same rules, row by row
@@ -696,10 +707,13 @@ test('metal: only Gold, Silver or Imitation; the karat lives in purity; imitatio
     { item_code: 'R9901', item_name: 'Imported 18K', category: 'RING 916', metal_type: 'gold 18k', gross_wt: 3 },
     { item_code: 'R9902', item_name: 'Imported plain', category: 'RING 916', gross_wt: 3 },
     { item_code: 'R9903', item_name: 'Bad metal', category: 'RING 916', metal_type: 'Copper', gross_wt: 3 },
-    { item_code: 'R9904', item_name: 'Unpriced imitation', category: 'RING 916', metal_type: 'Imitation', gross_wt: 3 }
+    { item_code: 'R9904', item_name: 'Wrong metal for category', category: 'RING 916', metal_type: 'Silver', gross_wt: 3 },
+    { item_code: 'IR900', item_name: 'Unpriced imitation', category: 'IMITATION RING', gross_wt: 3 }
   ] });
   assert.equal(res.data.inserted, 2);
-  assert.deepEqual(res.data.skipped.map(x => x.item_code), ['R9903', 'R9904']);
+  assert.deepEqual(res.data.skipped.map(x => x.item_code), ['R9903', 'R9904', 'IR900']);
+  assert.match(res.data.skipped[1].reason, /is for Gold items/);
+  assert.match(res.data.skipped[2].reason, /fixed sale price/);
   const imported = await srv.db.all(`SELECT item_code, metal_type, purity FROM stock_items WHERE item_code IN ('R9901', 'R9902') ORDER BY item_code`);
   assert.deepEqual(imported, [
     { item_code: 'R9901', metal_type: 'Gold', purity: '18K' },
@@ -711,4 +725,47 @@ test('metal: only Gold, Silver or Imitation; the karat lives in purity; imitatio
   assert.equal(cat.status, 201);
   assert.deepEqual([cat.data.metal_type, cat.data.default_purity], ['Gold', '18K']);
   assert.equal((await admin.post('/api/stock/categories', { name: 'Brass things', prefix: 'BT', metal_type: 'Brass' })).status, 400);
+});
+
+// ---------------------------------------------------------------- categories from the Stock page "+"
+test('categories: who may add, no duplicate name or code, code made from the name', async () => {
+  // code generated from the name; gold numbers from 9001, silver from 001
+  const np = await admin.post('/api/stock/categories', { name: 'Nose Pin', metal_type: 'Gold' });
+  assert.equal(np.status, 201);
+  assert.deepEqual([np.data.prefix, np.data.default_purity, np.data.next_code], ['NO', '916', 'NO9001']); // initials NP already taken earlier
+  const anklet = await admin.post('/api/stock/categories', { name: 'Kolusu', metal_type: 'Silver' });
+  assert.deepEqual([anklet.data.prefix, anklet.data.next_code], ['KO', 'KO001']);
+
+  // duplicates refused: same name (any case, any metal), or a code another category has (even the old shared ones)
+  const dupName = await admin.post('/api/stock/categories', { name: 'nose pin', metal_type: 'Silver' });
+  assert.equal(dupName.status, 409);
+  assert.match(dupName.data.error, /already exists/);
+  for (const code of ['KO', 'TI', 'NO', 'NP']) {
+    const r = await admin.post('/api/stock/categories', { name: `Other ${code}`, prefix: code, metal_type: 'Silver' });
+    assert.equal(r.status, 409, code);
+    assert.match(r.data.error, new RegExp(`Code ${code} is already used by`));
+  }
+  assert.equal((await admin.post('/api/stock/categories', { name: 'Too long code', prefix: 'ABCDE', metal_type: 'Silver' })).status, 400);
+  assert.equal((await admin.post('/api/stock/categories', { name: 'Too short code', prefix: 'Q', metal_type: 'Silver' })).status, 400);
+  assert.equal((await admin.post('/api/stock/categories', { name: 'Bad karat', metal_type: 'Gold', default_purity: '14K' })).status, 400);
+
+  // a generated code skips codes already used by tags in stock
+  assert.equal((await admin.post('/api/stock', item({ category: 'KADA', item_code: 'MA001', item_name: 'typed tag' }))).status, 201);
+  const mango = await admin.post('/api/stock/categories', { name: 'Mala', metal_type: 'Silver' });
+  assert.notEqual(mango.data.prefix, 'MA');
+
+  // permission: Owner may add by default, Staff may not until the admin turns it on
+  for (const [username, role] of [['catowner', 'OWNER'], ['catstaff', 'STAFF']]) {
+    assert.equal((await admin.post('/api/users', { username, full_name: username, role, password: 'Pass#12345' })).status, 201);
+  }
+  const owner = srv.client();
+  await owner.login('catowner', 'Pass#12345');
+  assert.equal((await owner.post('/api/stock/categories', { name: 'Owner cat', metal_type: 'Silver' })).status, 201);
+  const staff = srv.client();
+  await staff.login('catstaff', 'Pass#12345');
+  assert.equal((await staff.post('/api/stock/categories', { name: 'Staff cat', metal_type: 'Silver' })).status, 403);
+  assert.equal((await admin.put('/api/users/features', { role: 'STAFF', feature_key: 'CATEGORY_ADD', enabled: true })).status, 200);
+  const staff2 = srv.client();
+  await staff2.login('catstaff', 'Pass#12345');
+  assert.equal((await staff2.post('/api/stock/categories', { name: 'Staff cat', metal_type: 'Silver' })).status, 201);
 });
