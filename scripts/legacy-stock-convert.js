@@ -7,7 +7,7 @@
 // (They will be fixed in the ERP by the shop; data rules come later.)
 //   * Product Code    -> item_code (trimmed, upper case only)
 //   * Category        -> category (upper case, must exist in the ERP category list)
-//   * Metal Type      -> metal_type: gold_22k -> Gold 916, silver -> Silver
+//   * Metal Type      -> metal_type: gold_22k -> Gold (karat in purity: 916), silver -> Silver
 //   * Purity          -> purity (exactly as written: 916, 925, 92.5, 75, 5, 7, 775 ...)
 //   * Gross / Net     -> gross_wt, stone_wt = gross - net (so net stays as in the old app)
 //   * Base Price      -> fixed_price
@@ -45,7 +45,7 @@ if (missing.length) {
 
 const txt = v => String(v ?? '').trim();
 const num = v => (txt(v) === '' ? null : Number(txt(v)));
-const METAL = { gold_22k: 'Gold 916', silver: 'Silver' };
+const METAL = { gold_22k: 'Gold', silver: 'Silver' };
 
 const checks = [];
 const note = (r, what) => checks.push({ Tag: txt(r['Product Code']), Name: txt(r['Product Name']), Note: what });

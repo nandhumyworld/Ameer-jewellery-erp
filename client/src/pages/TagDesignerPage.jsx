@@ -30,7 +30,8 @@ export default function TagDesignerPage({ tagSettings, printerSettings, onSaved 
   const sampleItem = {
     item_code: 'RG-001',
     item_name: 'Casting Ladies Peacock Ring',
-    metal_type: 'Gold 916',
+    metal_type: 'Gold',
+    purity: '916',
     gross_wt: 4.35,
     stone_wt: 0.25,
     net_wt: 4.1,

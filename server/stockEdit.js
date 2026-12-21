@@ -2,6 +2,8 @@
 // and by the Excel "update existing items" upload, so both behave exactly the same.
 // The tag number is never editable. Sold and retired items are locked.
 
+const { parseMetal, normalizeGoldPurity, goldPurityMessage, unknownMetalMessage, imitationPriceError } = require('./metal');
+
 // Statuses an edit may set. SOLD only comes from billing.
 const EDIT_STATUSES = ['AVAILABLE', 'AT_KARIGAR', 'POLISH', 'DISPLAY'];
 
@@ -9,7 +11,7 @@ const EDIT_STATUSES = ['AVAILABLE', 'AT_KARIGAR', 'POLISH', 'DISPLAY'];
 const FIELDS = {
   item_name: 'name',
   category: 'category',
-  metal_type: 'required_text',
+  metal_type: 'metal',
   purity: 'text',
   gross_wt: 'weight',
   stone_wt: 'weight',
@@ -75,10 +77,10 @@ async function normalizeValue(field, v, findCategory) {
       if (!cat) throw new EditError(`Unknown category "${String(v ?? '').trim()}"`);
       return cat.name;
     }
-    case 'required_text': {
-      const s = String(v ?? '').trim();
-      if (!s) throw new EditError(`${LABELS[field]} can't be blank`);
-      return s;
+    case 'metal': {
+      const m = parseMetal(v);
+      if (!m) throw new EditError(isBlank(v) ? 'Metal can\'t be blank' : unknownMetalMessage(v));
+      return m.metal;
     }
     case 'required_upper': {
       const s = String(v ?? '').trim().toUpperCase();
@@ -146,6 +148,19 @@ async function planEdit(existing, patch, findCategory) {
     if (field === 'quantity' && existing.stock_type !== 'BULK') continue; // a tagged piece is always 1
     values[field] = await normalizeValue(field, patch[field], findCategory);
   }
+
+  // An old-style metal name ("Gold 18K") still says the karat: keep it as purity when purity is blank.
+  if (Object.prototype.hasOwnProperty.call(patch, 'metal_type') && !String(values.purity ?? '').trim()) {
+    const karat = parseMetal(patch.metal_type)?.karat;
+    if (karat) values.purity = karat;
+  }
+  if (values.metal_type === 'Gold') {
+    const gold = normalizeGoldPurity(values.purity);
+    if (!gold) throw new EditError(goldPurityMessage(values.purity));
+    values.purity = gold;
+  }
+  const priceError = imitationPriceError(values.metal_type, values.fixed_price);
+  if (priceError) throw new EditError(priceError);
 
   const gross = Number(values.gross_wt) || 0;
   const stone = Number(values.stone_wt) || 0;

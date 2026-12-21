@@ -2,6 +2,7 @@ const express = require('express');
 const { db } = require('../db');
 const { requireFeature } = require('../auth');
 const { planEdit, applyEdit, EditError } = require('../stockEdit');
+const { parseMetal, resolveMetal, unknownMetalMessage, imitationPriceError } = require('../metal');
 
 const router = express.Router();
 
@@ -121,6 +122,9 @@ router.post('/categories', async (req, res) => {
   if (!name) return res.status(400).json({ error: 'Category name is required' });
   if (!/^[0-9]*[A-Z]+$/.test(prefix)) return res.status(400).json({ error: 'Prefix must be letters (digits allowed only in front, e.g. 95R)' });
   if (end !== null && (!Number.isFinite(end) || end < start)) return res.status(400).json({ error: 'Series end must be after series start' });
+  const catMetal = parseMetal(b.metal_type || 'Gold');
+  if (!catMetal) return res.status(400).json({ error: unknownMetalMessage(b.metal_type) });
+  const catPurity = String(b.default_purity ?? '').trim() || catMetal.karat;
 
   try {
     const created = await db.tx(async t => {
@@ -150,9 +154,9 @@ router.post('/categories', async (req, res) => {
       );
       return t.one(
         `INSERT INTO stock_categories
-           (name, metal_type, prefix, code_style, min_digits, series_start, series_end, last_number, default_va_percent, sort_order, created_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
-        [name, String(b.metal_type || 'Gold 916').trim(), prefix, codeStyle, minDigits, start, end,
+           (name, metal_type, default_purity, prefix, code_style, min_digits, series_start, series_end, last_number, default_va_percent, sort_order, created_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
+        [name, catMetal.metal, catPurity, prefix, codeStyle, minDigits, start, end,
           Number(used.hi) || 0, Number(parseFloat(b.default_va_percent) || 0), parseInt(b.sort_order, 10) || 100, req.user.username]
       );
     });
@@ -172,12 +176,18 @@ router.patch('/categories/:id', async (req, res) => {
   const cur = await db.one(`SELECT * FROM stock_categories WHERE id = ?`, [id]);
   if (!cur) return res.status(404).json({ error: 'Category not found' });
   const b = req.body || {};
+  const newMetal = b.metal_type !== undefined ? parseMetal(b.metal_type) : null;
+  if (b.metal_type !== undefined && !newMetal) return res.status(400).json({ error: unknownMetalMessage(b.metal_type) });
+  const newPurity = b.default_purity !== undefined
+    ? String(b.default_purity ?? '').trim()
+    : newMetal && newMetal.karat ? newMetal.karat : cur.default_purity;
   try {
     const updated = await db.one(
-      `UPDATE stock_categories SET metal_type = ?, default_va_percent = ?, is_active = ?, sort_order = ?, updated_at = now()
+      `UPDATE stock_categories SET metal_type = ?, default_purity = ?, default_va_percent = ?, is_active = ?, sort_order = ?, updated_at = now()
         WHERE id = ? RETURNING *`,
       [
-        b.metal_type !== undefined ? String(b.metal_type).trim() : cur.metal_type,
+        newMetal ? newMetal.metal : cur.metal_type,
+        newPurity,
         b.default_va_percent !== undefined ? Number(parseFloat(b.default_va_percent) || 0) : cur.default_va_percent,
         b.is_active !== undefined ? Boolean(b.is_active) : cur.is_active,
         b.sort_order !== undefined ? parseInt(b.sort_order, 10) || 100 : cur.sort_order,
@@ -208,6 +218,7 @@ router.get('/filters', async (req, res) => {
       COALESCE(SUM(CASE WHEN status = 'SOLD' THEN 1 ELSE 0 END), 0) AS sold_items,
       ROUND(COALESCE(SUM(CASE WHEN status = 'AVAILABLE' AND metal_type LIKE 'Gold%' THEN net_wt ELSE 0 END), 0), 3) AS available_gold_wt,
       ROUND(COALESCE(SUM(CASE WHEN status = 'AVAILABLE' AND metal_type = 'Silver' THEN net_wt ELSE 0 END), 0), 3) AS available_silver_wt,
+      COALESCE(SUM(CASE WHEN status = 'AVAILABLE' AND metal_type = 'Imitation' THEN quantity ELSE 0 END), 0) AS available_imitation_pcs,
       COALESCE(SUM(CASE WHEN lot_check <> '' THEN 1 ELSE 0 END), 0) AS needs_check
     FROM stock_items WHERE ${ACTIVE}
   `);
@@ -341,8 +352,12 @@ router.post('/', async (req, res) => {
   }
   const cat = await findCategory(db, category);
   if (!cat) return res.status(400).json({ error: `Unknown category "${category || ''}". Add it under Categories first.` });
-  const metal_type = String(req.body.metal_type || cat.metal_type).trim();
+  const metal = resolveMetal(req.body.metal_type, purity, cat);
+  if (metal.error) return res.status(400).json({ error: metal.error });
+  const metal_type = metal.metal;
   const fixedPrice = optionalMoney(req.body.fixed_price);
+  const priceError = imitationPriceError(metal_type, fixedPrice);
+  if (priceError) return res.status(400).json({ error: priceError });
   const gWt = parseFloat(gross_wt);
   const sWt = parseFloat(stone_wt) || 0;
   if (fixedPrice === null && (isNaN(gWt) || gWt <= 0)) {
@@ -390,7 +405,7 @@ router.post('/', async (req, res) => {
           String(tray_location || 'TRAY-A1').trim().toUpperCase(),
           String(photo_url || ''),
           req.user.username,
-          String(purity ?? '').trim(),
+          metal.purity,
           fixedPrice
         ]
       );
@@ -418,6 +433,8 @@ router.post('/batch', async (req, res) => {
   const baseName = String(b.item_name || '').trim();
   const cat = await findCategory(db, b.category);
   if (!cat) return res.status(400).json({ error: `Unknown category "${b.category || ''}". Add it under Categories first.` });
+  const metal = resolveMetal(b.metal_type, b.purity, cat);
+  if (metal.error) return res.status(400).json({ error: metal.error });
 
   const rows = [];
   for (let i = 0; i < pieces.length; i++) {
@@ -428,6 +445,8 @@ router.post('/batch', async (req, res) => {
     const fixedPrice = optionalMoney(p.fixed_price ?? b.fixed_price);
     if (!name) return res.status(400).json({ error: `Piece ${i + 1}: Item Name is required` });
     if (fixedPrice === null && !(gross > 0)) return res.status(400).json({ error: `Piece ${i + 1}: Gross Weight must be greater than 0` });
+    const priceError = imitationPriceError(metal.metal, fixedPrice);
+    if (priceError) return res.status(400).json({ error: `Piece ${i + 1}: ${priceError}` });
     if (stone < 0 || (gross > 0 && stone > gross)) return res.status(400).json({ error: `Piece ${i + 1}: Stone weight can't be more than gross weight` });
     const g = gross > 0 ? Number(gross.toFixed(3)) : 0;
     rows.push({ name, gross: g, stone: Number(stone.toFixed(3)), net: Number(Math.max(0, g - stone).toFixed(3)), fixedPrice });
@@ -447,7 +466,7 @@ router.post('/batch', async (req, res) => {
            RETURNING *`,
           [
             code,
-            String(b.metal_type || cat.metal_type).trim(),
+            metal.metal,
             cat.name,
             (code.match(TAG_RE) || [])[1] || cat.prefix,
             r.name, r.gross, r.stone, r.net,
@@ -455,7 +474,7 @@ router.post('/batch', async (req, res) => {
             Number(parseFloat(b.making_charge) || 0),
             String(b.tray_location || 'MAIN STORE').trim().toUpperCase(),
             req.user.username,
-            String(b.purity ?? '').trim(),
+            metal.purity,
             r.fixedPrice
           ]
         ));

@@ -1,6 +1,7 @@
 // Demo data for LOCAL development only (SEED_DEMO=true and an empty stock table).
 // Never enable on UAT/production: demo tag numbers (RG-001...) would be used up forever.
 const { db, todayIST } = require('./db');
+const { resolveMetal } = require('./metal');
 
 async function seedDemoIfEmpty() {
   const { c } = await db.one('SELECT COUNT(*) AS c FROM stock_items');
@@ -52,13 +53,14 @@ async function seedDemoIfEmpty() {
   await db.tx(async t => {
     for (const s of sampleStock) {
       const net = Number(Math.max(0, s.gross_wt - s.stone_wt).toFixed(3));
+      const metal = resolveMetal(s.metal_type, '', null); // "Gold 18K" -> Gold + purity 18K
       await t.run(`
         INSERT INTO stock_items (
-          item_code, stock_type, metal_type, category, category_prefix, item_name,
+          item_code, stock_type, metal_type, purity, category, category_prefix, item_name,
           gross_wt, stone_wt, net_wt, quantity, va_percent, making_charge,
           huid, tray_location, status, created_by
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'demo-seed')`,
-        [s.item_code, s.stock_type, s.metal_type, s.category, s.category_prefix, s.item_name,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'demo-seed')`,
+        [s.item_code, s.stock_type, metal.metal, metal.purity, s.category, s.category_prefix, s.item_name,
          s.gross_wt, s.stone_wt, net, s.quantity || 1, s.va_percent, s.making_charge,
          s.huid, s.tray_location, s.status]);
     }

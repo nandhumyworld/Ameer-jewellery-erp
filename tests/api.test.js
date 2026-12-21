@@ -285,7 +285,8 @@ test('categories: silver and gold share a letter without ever colliding', async 
   assert.equal(s.data.item.metal_type, 'Silver'); // category default
   const g = await admin.post('/api/stock', item({ category: 'CHAIN 916', item_name: 'Gold chain', metal_type: undefined }));
   assert.equal(g.data.item.item_code, 'C9012');
-  assert.equal(g.data.item.metal_type, 'Gold 916');
+  assert.equal(g.data.item.metal_type, 'Gold');
+  assert.equal(g.data.item.purity, '916'); // the category's purity
   assert.equal(g.data.nextCode, 'C9013');
 
   // a gold tag typed in by hand moves only the gold counter
@@ -615,4 +616,99 @@ test('lots: quantity and weight are checked, real weight is deducted, leftovers 
   const fix = await admin.patch(`/api/stock/${lot.id}`, { gross_wt: 0.6, lot_check: '' });
   assert.equal(fix.status, 200);
   assert.equal(fix.data.item.lot_check, '');
+});
+
+// ---------------------------------------------------------------- metal: Gold / Silver / Imitation
+test('metal: only Gold, Silver or Imitation; the karat lives in purity; imitation needs a price', async () => {
+  // migration 005 moved the karat of the old gold categories into default_purity
+  const cats = (await admin.get('/api/stock/categories?all=1')).data;
+  const byName = n => cats.find(c => c.name === n);
+  assert.deepEqual([byName('RING 916').metal_type, byName('RING 916').default_purity], ['Gold', '916']);
+  assert.deepEqual([byName('Gold Coin').metal_type, byName('Gold Coin').default_purity], ['Gold', '24K']);
+  assert.equal(byName('PAYALS').metal_type, 'Silver');
+  assert.ok(cats.every(c => ['Gold', 'Silver'].includes(c.metal_type)));
+
+  // an old-style metal name still works and keeps its karat as purity
+  const k18 = await admin.post('/api/stock', item({ category: 'RING 916', metal_type: 'Gold 18K', purity: '', item_name: '18K ring' }));
+  assert.equal(k18.status, 201);
+  assert.deepEqual([k18.data.item.metal_type, k18.data.item.purity], ['Gold', '18K']);
+  // purity typed by the user wins over the category default
+  const typed = await admin.post('/api/stock', item({ category: 'RING 916', metal_type: 'Gold', purity: '18', item_name: 'typed purity' }));
+  assert.equal(typed.data.item.purity, '18K');
+  // gold purity is one the rate table knows; common spellings are stored in that form
+  for (const [given, stored] of [['22K', '916'], ['91.6', '916'], ['22 ct', '916'], ['750', '18K'], ['999', '24K']]) {
+    const r = await admin.post('/api/stock', item({ category: 'RING 916', metal_type: 'Gold', purity: given, item_name: `purity ${given}` }));
+    assert.equal(r.data.item.purity, stored, given);
+  }
+  for (const given of ['75', '14K', 'abc']) {
+    const r = await admin.post('/api/stock', item({ category: 'RING 916', metal_type: 'Gold', purity: given }));
+    assert.equal(r.status, 400, given);
+    assert.match(r.data.error, /Gold purity must be 916, 18K or 24K/);
+  }
+  // silver purity stays free text
+  assert.equal((await admin.post('/api/stock', item({ category: 'PAYALS', metal_type: 'Silver', purity: '75' }))).data.item.purity, '75');
+  // a bill line keeps the karat, since the metal is now just "Gold"
+  const sale = await admin.post('/api/billing/bills', { items: [{
+    stock_item_id: typed.data.item.id, item_code: typed.data.item.item_code, item_name: 'typed purity', metal_type: 'Gold',
+    purity: '18K', category: 'RING 916', gross_wt: 5, net_wt: 4.5, quantity: 1, rate_per_gram: 6120, line_total: 30000
+  }] });
+  assert.equal(sale.status, 201);
+  const billLine = await srv.db.one(`SELECT metal_type, purity FROM bill_items WHERE stock_item_id = ?`, [typed.data.item.id]);
+  assert.deepEqual(billLine, { metal_type: 'Gold', purity: '18K' });
+
+  const bad = await admin.post('/api/stock', item({ category: 'RING 916', metal_type: 'Platinum' }));
+  assert.equal(bad.status, 400);
+  assert.match(bad.data.error, /Gold, Silver or Imitation/);
+
+  // imitation: never by weight
+  const noPrice = await admin.post('/api/stock', item({ category: 'RING 916', metal_type: 'Imitation', item_name: 'AD ring' }));
+  assert.equal(noPrice.status, 400);
+  assert.match(noPrice.data.error, /fixed sale price/);
+  const imi = await admin.post('/api/stock', item({ category: 'RING 916', metal_type: 'imitation', item_name: 'AD ring', purity: '', fixed_price: 450, gross_wt: '' }));
+  assert.equal(imi.status, 201);
+  assert.equal(imi.data.item.metal_type, 'Imitation');
+  assert.equal(imi.data.item.fixed_price, 450);
+  const batch = await admin.post('/api/stock/batch', { category: 'RING 916', metal_type: 'Imitation', item_name: 'AD set', pieces: [{ gross_wt: 1 }] });
+  assert.equal(batch.status, 400);
+  assert.match(batch.data.error, /Piece 1: Imitation items need a fixed sale price/);
+
+  // the Imitation filter and summary
+  const list = await admin.get('/api/stock?metal_type=Imitation');
+  assert.ok(list.data.items.length >= 1 && list.data.items.every(x => x.metal_type === 'Imitation'));
+  assert.ok((await admin.get('/api/stock?metal_type=Gold')).data.items.every(x => x.metal_type === 'Gold'));
+  assert.ok((await admin.get('/api/stock/filters')).data.summary.available_imitation_pcs >= 1);
+
+  // edit: old-style name sets the karat when purity is blank; unknown metal and unpriced imitation refused
+  const e1 = await admin.patch(`/api/stock/${k18.data.item.id}`, { metal_type: 'Gold 24K', purity: '' });
+  assert.equal(e1.status, 200);
+  assert.deepEqual([e1.data.item.metal_type, e1.data.item.purity], ['Gold', '24K']);
+  assert.equal((await admin.patch(`/api/stock/${k18.data.item.id}`, { metal_type: 'Brass' })).status, 400);
+  const badKarat = await admin.patch(`/api/stock/${k18.data.item.id}`, { purity: '75' });
+  assert.equal(badKarat.status, 400);
+  assert.match(badKarat.data.error, /Gold purity must be/);
+  const e2 = await admin.patch(`/api/stock/${k18.data.item.id}`, { metal_type: 'Imitation' });
+  assert.equal(e2.status, 400);
+  assert.match(e2.data.error, /fixed sale price/);
+  assert.equal((await admin.patch(`/api/stock/${imi.data.item.id}`, { fixed_price: '' })).status, 400);
+
+  // Excel import: same rules, row by row
+  const res = await admin.post('/api/excel/import', { rows: [
+    { item_code: 'R9901', item_name: 'Imported 18K', category: 'RING 916', metal_type: 'gold 18k', gross_wt: 3 },
+    { item_code: 'R9902', item_name: 'Imported plain', category: 'RING 916', gross_wt: 3 },
+    { item_code: 'R9903', item_name: 'Bad metal', category: 'RING 916', metal_type: 'Copper', gross_wt: 3 },
+    { item_code: 'R9904', item_name: 'Unpriced imitation', category: 'RING 916', metal_type: 'Imitation', gross_wt: 3 }
+  ] });
+  assert.equal(res.data.inserted, 2);
+  assert.deepEqual(res.data.skipped.map(x => x.item_code), ['R9903', 'R9904']);
+  const imported = await srv.db.all(`SELECT item_code, metal_type, purity FROM stock_items WHERE item_code IN ('R9901', 'R9902') ORDER BY item_code`);
+  assert.deepEqual(imported, [
+    { item_code: 'R9901', metal_type: 'Gold', purity: '18K' },
+    { item_code: 'R9902', metal_type: 'Gold', purity: '916' }
+  ]);
+
+  // new categories store the metal in the new form
+  const cat = await admin.post('/api/stock/categories', { name: 'Toe Ring 18K', prefix: 'TR', metal_type: 'Gold 18K', series_start: 9001, min_digits: 4 });
+  assert.equal(cat.status, 201);
+  assert.deepEqual([cat.data.metal_type, cat.data.default_purity], ['Gold', '18K']);
+  assert.equal((await admin.post('/api/stock/categories', { name: 'Brass things', prefix: 'BT', metal_type: 'Brass' })).status, 400);
 });

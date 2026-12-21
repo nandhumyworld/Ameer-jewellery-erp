@@ -1,5 +1,6 @@
 import BarcodeSvg from './BarcodeSvg';
 import { getShopName } from '../lib/shop';
+import { purityLabel as purityOf } from '../lib/format';
 
 function BisHallmarkIcon({ size = 10 }) {
   return (
@@ -21,7 +22,8 @@ export default function TagPreviewCard({ item, tagSettings, zoom = 1, showGuides
 
   const sample = item || {
     item_code: 'RG-001',
-    metal_type: 'Gold 916',
+    metal_type: 'Gold',
+    purity: '916',
     gross_wt: 4.35,
     stone_wt: 0.25,
     net_wt: 4.1,
@@ -29,13 +31,7 @@ export default function TagPreviewCard({ item, tagSettings, zoom = 1, showGuides
     huid: 'A9K2M1'
   };
 
-  const purityLabel = sample.metal_type?.includes('916')
-    ? '916'
-    : sample.metal_type?.includes('18K')
-      ? '18K'
-      : sample.metal_type?.includes('24K')
-        ? '24K'
-        : '925';
+  const purityLabel = purityOf(sample);
 
   const frontStyle = {
     width: `${sideWidth}mm`,

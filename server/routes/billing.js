@@ -329,8 +329,8 @@ router.post('/bills', async (req, res) => {
         await t.run(
           `INSERT INTO bill_items (
              bill_id, stock_item_id, item_code, item_name, metal_type, category,
-             gross_wt, stone_wt, net_wt, quantity, rate_per_gram, va_percent, making_charge, huid, line_total
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             gross_wt, stone_wt, net_wt, quantity, rate_per_gram, va_percent, making_charge, huid, line_total, purity
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             bill.id,
             it.stock_item_id || null,
@@ -346,7 +346,8 @@ router.post('/bills', async (req, res) => {
             Number(it.va_percent) || 0,
             Number(it.making_charge) || 0,
             it.huid || '',
-            Number(it.line_total) || 0
+            Number(it.line_total) || 0,
+            String(it.purity ?? '').trim()
           ]
         );
       }

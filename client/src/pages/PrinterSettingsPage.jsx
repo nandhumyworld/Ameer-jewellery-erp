@@ -38,7 +38,8 @@ export default function PrinterSettingsPage({ printerSettings, tagSettings, onSa
     setTagTestItem({
       item_code: 'TEST-001',
       item_name: 'Barcode Label Test Tag',
-      metal_type: 'Gold 916',
+      metal_type: 'Gold',
+      purity: '916',
       gross_wt: 5.0,
       stone_wt: 0,
       net_wt: 5.0,

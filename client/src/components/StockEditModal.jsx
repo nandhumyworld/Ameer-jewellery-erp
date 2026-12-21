@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
 import { X, Save, Printer, History, AlertTriangle } from 'lucide-react';
 import { api } from '../lib/api';
+import { METALS } from '../lib/format';
+import PurityInput from './PurityInput';
 
-const METALS = ['Gold 916', 'Gold 18K', 'Gold 24K', 'Silver'];
 const STATUSES = [
   { id: 'AVAILABLE', label: 'Available' },
   { id: 'AT_KARIGAR', label: 'At Karigar' },
@@ -121,7 +122,7 @@ export default function StockEditModal({ item, categories = [], onClose, onSaved
             </div>
             <div>
               <label className={label}>Purity</label>
-              <input value={form.purity} placeholder="916 / 925 / 75" onChange={e => set('purity', e.target.value)} className={input} />
+              <PurityInput metal={form.metal_type} value={form.purity} onChange={v => set('purity', v)} className={input} />
             </div>
             <div>
               <label className={label}>Gross Wt (g)</label>

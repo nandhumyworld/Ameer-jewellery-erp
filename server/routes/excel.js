@@ -3,6 +3,7 @@ const { db } = require('../db');
 const { requireFeature } = require('../auth');
 const { findTagOwner, tagTakenMessage, normalizeCode, findCategory, optionalMoney, optionalText, TAG_RE, STATUSES } = require('./stock');
 const { FIELDS, planEdit, applyEdit, EditError } = require('../stockEdit');
+const { resolveMetal, imitationPriceError } = require('../metal');
 
 const router = express.Router();
 
@@ -71,6 +72,17 @@ router.post('/import', requireFeature('EXCEL'), async (req, res) => {
         continue;
       }
 
+      const metal = resolveMetal(r.metal_type, r.purity, cat);
+      if (metal.error) {
+        skipped.push({ row: rowNum, item_code: code, reason: metal.error });
+        continue;
+      }
+      const priceError = imitationPriceError(metal.metal, fixedPrice);
+      if (priceError) {
+        skipped.push({ row: rowNum, item_code: code, reason: priceError });
+        continue;
+      }
+
       const status = String(r.status || 'AVAILABLE').trim().toUpperCase();
       if (!STATUSES.includes(status)) {
         skipped.push({ row: rowNum, item_code: code, reason: `Unknown status "${r.status}"` });
@@ -105,7 +117,7 @@ router.post('/import', requireFeature('EXCEL'), async (req, res) => {
         [
           code,
           String(r.stock_type || 'RETAIL').toUpperCase() === 'BULK' ? 'BULK' : 'RETAIL',
-          String(r.metal_type || '').trim() || cat.metal_type,
+          metal.metal,
           cat.name,
           (code.match(TAG_RE) || [])[1] || cat.prefix,
           name,
@@ -119,7 +131,7 @@ router.post('/import', requireFeature('EXCEL'), async (req, res) => {
           String(r.tray_location || 'TRAY-A1').trim().toUpperCase(),
           status,
           `import:${req.user.username}`,
-          String(r.purity ?? '').trim(),
+          metal.purity,
           fixedPrice,
           barcode,
           optionalText(r.legacy_id),

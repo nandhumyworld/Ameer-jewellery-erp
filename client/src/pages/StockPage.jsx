@@ -1,12 +1,11 @@
 import { useEffect, useState, useRef } from 'react';
 import { Plus, Printer, Search, Package, Sparkles, ChevronLeft, ChevronRight, Pencil, History, Download, AlertTriangle, Trash2 } from 'lucide-react';
 import { api } from '../lib/api';
-import { formatWt, formatINR, exportSheetsToExcel } from '../lib/format';
+import { formatWt, formatINR, exportSheetsToExcel, METALS } from '../lib/format';
 import { todayLocal } from '../lib/shop';
 import TagPrintModal from '../components/TagPrintModal';
 import StockEditModal, { StockHistoryModal } from '../components/StockEditModal';
-
-const METALS = ['Gold 916', 'Gold 18K', 'Gold 24K', 'Silver'];
+import PurityInput from '../components/PurityInput';
 
 const EDIT_SHEET_HELP = [
   { Step: 1, What: 'Change the cells you need on the Edit_Stock sheet. Save the file as .xlsx.' },
@@ -21,7 +20,7 @@ export default function StockPage({ tagSettings, printerSettings, user }) {
   const canEdit = user?.role === 'ADMIN' || (user?.features || []).includes('STOCK_EDIT');
   const [form, setForm] = useState({
     stock_type: 'RETAIL',
-    metal_type: 'Gold 916',
+    metal_type: 'Gold',
     category: '',
     item_code: '',
     item_name: '',
@@ -78,6 +77,8 @@ export default function StockPage({ tagSettings, printerSettings, user }) {
       ...f,
       category: c.name,
       metal_type: c.metal_type || f.metal_type,
+      // Category's purity (e.g. 916), else keep what was typed while staying on the same metal.
+      purity: c.default_purity || (c.metal_type === f.metal_type ? f.purity : ''),
       va_percent: String(Number(c.default_va_percent) || 0)
     }));
     loadNextCode(c.name);
@@ -334,11 +335,10 @@ export default function StockPage({ tagSettings, printerSettings, user }) {
 
           <div>
             <label className="block text-[11px] font-semibold text-stone-600 mb-1">Purity</label>
-            <input
-              type="text"
-              placeholder="916 / 925 / 75"
+            <PurityInput
+              metal={form.metal_type}
               value={form.purity}
-              onChange={e => setForm(f => ({ ...f, purity: e.target.value }))}
+              onChange={v => setForm(f => ({ ...f, purity: v }))}
               className="w-full px-2.5 py-2 text-sm border border-stone-300 rounded-lg focus:ring-2 focus:ring-amber-500 outline-none"
             />
           </div>
@@ -583,12 +583,13 @@ export default function StockPage({ tagSettings, printerSettings, user }) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {/* Gold & Silver Only Metal Filter */}
+            {/* Metal filter: Gold / Silver / Imitation */}
             <div className="inline-flex bg-stone-100 rounded-lg p-0.5 text-xs border border-stone-200">
               {[
                 { id: 'ALL', label: 'All' },
                 { id: 'Gold', label: 'Gold' },
-                { id: 'Silver', label: 'Silver' }
+                { id: 'Silver', label: 'Silver' },
+                { id: 'Imitation', label: 'Imitation' }
               ].map(m => (
                 <button
                   key={m.id}
@@ -600,7 +601,9 @@ export default function StockPage({ tagSettings, printerSettings, user }) {
                         ? 'bg-amber-600 text-white shadow-xs'
                         : m.id === 'Silver'
                           ? 'bg-slate-700 text-white shadow-xs'
-                          : 'bg-stone-900 text-white shadow-xs'
+                          : m.id === 'Imitation'
+                            ? 'bg-rose-700 text-white shadow-xs'
+                            : 'bg-stone-900 text-white shadow-xs'
                       : 'text-stone-600 hover:text-stone-900'
                   }`}
                 >

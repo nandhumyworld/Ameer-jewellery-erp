@@ -250,7 +250,7 @@ export default function ExcelPage({ user }) {
           name: 'Stock_Template',
           rows: [
             {
-              item_code: 'SAMPLE-1', item_name: 'SAMPLE ROW - delete before import', category: 'RING 916', metal_type: 'Gold 916', purity: '916',
+              item_code: 'SAMPLE-1', item_name: 'SAMPLE ROW - delete before import', category: 'RING 916', metal_type: 'Gold', purity: '916',
               gross_wt: 3.25, stone_wt: 0, va_percent: 12, making_charge: 0, fixed_price: '', huid: 'X9K4P2',
               tray_location: 'MAIN STORE', stock_type: 'RETAIL', quantity: 1, status: 'AVAILABLE', added_on: '2026-12-20',
               legacy_barcode: '', legacy_id: ''
@@ -449,7 +449,7 @@ export default function ExcelPage({ user }) {
                         </td>
                         <td className="px-3 py-1.5 font-mono font-bold">{r.item_code}</td>
                         <td className="px-3 py-1.5">{r.item_name}</td>
-                        <td className="px-3 py-1.5">{r.metal_type || 'Gold 916'} · {r.category || 'Ring'}</td>
+                        <td className="px-3 py-1.5">{r.metal_type || 'From category'} · {r.category || 'Ring'}</td>
                         <td className="px-3 py-1.5 text-right">{r.gross_wt}</td>
                         <td className="px-3 py-1.5 text-right font-bold">{r._netWt} g</td>
                         <td className="px-3 py-1.5">{r.tray_location || 'TRAY-A1'}</td>

@@ -144,7 +144,12 @@ export default function BillingPage({ settings, printerSettings }) {
       setMsg({ type: 'error', text: `Lot ${item.item_code} has no pieces left. Check the lot on the Stock page.` });
       return;
     }
-    const rate = getRateForMetal(item.metal_type, settings);
+    const fixedTag = Number(item.fixed_price) > 0;
+    if (String(item.metal_type).startsWith('Imitation') && !fixedTag) {
+      setMsg({ type: 'error', text: `${item.item_code} is imitation without a sale price. Set its fixed price on the Stock page.` });
+      return;
+    }
+    const rate = getRateForMetal(item.metal_type, settings, item.purity);
     const qty = 1;
     // A lot starts at one piece of average weight; the actual weight can be typed in the cart.
     const lotQty = Math.max(1, Number(item.quantity) || 1);
@@ -167,6 +172,7 @@ export default function BillingPage({ settings, printerSettings }) {
         item_code: item.item_code,
         item_name: item.item_name,
         metal_type: item.metal_type,
+        purity: item.purity || '',
         category: item.category,
         gross_wt: gWt,
         stone_wt: isLot ? avgStone : item.stone_wt,
@@ -451,7 +457,7 @@ export default function BillingPage({ settings, printerSettings }) {
                       <div>
                         <span className="font-mono font-bold text-amber-900">{item.item_code}</span>
                         <span className="mx-2 font-semibold text-stone-800">{item.item_name}</span>
-                        <span className="text-stone-500">({item.metal_type} · {item.tray_location})</span>
+                        <span className="text-stone-500">({item.metal_type}{item.purity ? ` ${item.purity}` : ''} · {item.tray_location})</span>
                       </div>
                       <div className="font-bold text-stone-900">
                         {Number(item.net_wt).toFixed(3)} g · VA {item.va_percent}%
@@ -493,7 +499,7 @@ export default function BillingPage({ settings, printerSettings }) {
                             <span className="font-mono text-amber-800">{it.item_code}</span> · {it.item_name}
                           </div>
                           <div className="text-[10px] text-stone-500">
-                            {it.metal_type} · G:{Number(it.gross_wt).toFixed(3)}g {it.huid ? `· HUID:${it.huid}` : ''}
+                            {it.metal_type}{it.purity ? ` ${it.purity}` : ''} · G:{Number(it.gross_wt).toFixed(3)}g {it.huid ? `· HUID:${it.huid}` : ''}
                           </div>
                           {it.stock_type === 'BULK' && (
                             <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-purple-900">

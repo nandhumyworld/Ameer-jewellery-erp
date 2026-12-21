@@ -13,12 +13,32 @@ export function formatWt(value) {
   return `${(Number(value) || 0).toFixed(3)} g`;
 }
 
-export function getRateForMetal(metalType, settings = {}) {
+export const METALS = ['Gold', 'Silver', 'Imitation'];
+export const GOLD_PURITIES = ['916', '18K', '24K'];
+
+// Bill rate per gram. Metal is Gold / Silver / Imitation; for gold the karat comes from purity
+// (916 / 18K / 24K). Older rows still say "Gold 18K" in the metal, so that is read too.
+// Imitation is never sold by weight (it always has a fixed price), so its rate is 0.
+export function getRateForMetal(metalType, settings = {}, purity = '') {
   const m = String(metalType || '').toLowerCase();
-  if (m.includes('24')) return Number(settings.rate_gold_24k) || 8110;
-  if (m.includes('18')) return Number(settings.rate_gold_18k) || 6120;
-  if (m.includes('silver')) return Number(settings.rate_silver) || 96;
+  if (m.startsWith('imitation')) return 0;
+  if (m.startsWith('silver')) return Number(settings.rate_silver) || 96;
+  const k = `${m} ${String(purity || '').toLowerCase()}`;
+  if (/24\s*k|\b999\b|\b995\b/.test(k)) return Number(settings.rate_gold_24k) || 8110;
+  if (/18\s*k|\b750\b/.test(k)) return Number(settings.rate_gold_18k) || 6120;
   return Number(settings.rate_gold_916) || 7450;
+}
+
+// Purity text printed on a tag. Gold: its karat (purity, or an old-style "Gold 18K" metal name).
+// Silver keeps printing 925 as before; which fields a tag shows moves to tag templates later.
+export function purityLabel(item = {}) {
+  const m = String(item.metal_type || '');
+  if (/^silver/i.test(m)) return '925';
+  if (/^imitation/i.test(m)) return '';
+  const k = `${m} ${String(item.purity || '')}`;
+  if (/24\s*k|\b999\b|\b995\b/i.test(k)) return '24K';
+  if (/18\s*k|\b750\b/i.test(k)) return '18K';
+  return '916';
 }
 
 export function buildWhatsAppUrl(phone, text) {
