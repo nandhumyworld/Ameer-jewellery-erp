@@ -20,6 +20,7 @@ const FIELDS = {
   va_percent: 'percent',
   making_charge: 'money',
   fixed_price: 'optional_money',
+  purchase_price: 'optional_money',
   huid: 'upper_text',
   tray_location: 'required_upper',
   status: 'status',
@@ -38,6 +39,7 @@ const LABELS = {
   va_percent: 'VA %',
   making_charge: 'Making charge',
   fixed_price: 'Fixed price',
+  purchase_price: 'Purchase price',
   huid: 'HUID',
   tray_location: 'Tray',
   status: 'Status',
@@ -198,12 +200,12 @@ async function applyEdit(t, existing, plan, user, source) {
   const updated = await t.one(
     `UPDATE stock_items SET
        item_name = ?, category = ?, metal_type = ?, purity = ?, gross_wt = ?, stone_wt = ?, net_wt = ?,
-       va_percent = ?, making_charge = ?, fixed_price = ?, huid = ?, tray_location = ?, status = ?,
+       va_percent = ?, making_charge = ?, fixed_price = ?, purchase_price = ?, huid = ?, tray_location = ?, status = ?,
        quantity = ?, lot_check = ?
      WHERE id = ? RETURNING *`,
     [
       v.item_name, v.category, v.metal_type, v.purity, v.gross_wt, v.stone_wt, v.net_wt,
-      v.va_percent, v.making_charge, v.fixed_price, v.huid, v.tray_location, v.status,
+      v.va_percent, v.making_charge, v.fixed_price, v.purchase_price, v.huid, v.tray_location, v.status,
       v.quantity, v.lot_check, existing.id
     ]
   );

@@ -581,7 +581,7 @@ test('pieces: several pieces get the next free tags, each with its own weight', 
 
   const bad = await admin.post('/api/stock/batch', { category: 'CHAIN', item_name: 'x', pieces: [{ gross_wt: 5 }, { gross_wt: 0 }] });
   assert.equal(bad.status, 400);
-  assert.match(bad.data.error, /Piece 2/);
+  assert.match(bad.data.error, /Row 2/);
   assert.equal((await admin.get('/api/stock/next-code?category=CHAIN')).data.nextCode, r.data.nextCode); // nothing used up
 });
 
@@ -678,7 +678,7 @@ test('metal: only Gold, Silver or Imitation; the karat lives in purity; imitatio
   assert.equal(imi.data.item.fixed_price, 450);
   const batch = await admin.post('/api/stock/batch', { category: 'IMITATION RING', metal_type: 'Imitation', item_name: 'AD set', pieces: [{ gross_wt: 1 }] });
   assert.equal(batch.status, 400);
-  assert.match(batch.data.error, /Piece 1: Imitation items need a fixed sale price/);
+  assert.match(batch.data.error, /Row 1: Imitation items need a fixed sale price/);
 
   // the Imitation filter and summary
   const list = await admin.get('/api/stock?metal_type=Imitation');
@@ -768,4 +768,77 @@ test('categories: who may add, no duplicate name or code, code made from the nam
   const staff2 = srv.client();
   await staff2.login('catstaff', 'Pass#12345');
   assert.equal((await staff2.post('/api/stock/categories', { name: 'Staff cat', metal_type: 'Silver' })).status, 201);
+});
+
+// ---------------------------------------------------------------- multi-row entry and imitation pricing
+test('rows: preview of next tags, typed tags, HUID per row; nothing used up on error', async () => {
+  const preview = (await admin.get('/api/stock/next-codes?category=KADA&count=3')).data.codes;
+  assert.equal(preview.length, 3);
+  const n0 = Number(preview[0].slice(1));
+  assert.deepEqual(preview.map(c => Number(c.slice(1))), [n0, n0 + 1, n0 + 2]);
+
+  // row 2 types a tag far ahead; rows 1 and 3 take the next free tags in order
+  const typed = `K${n0 + 50}`;
+  const r = await admin.post('/api/stock/batch', {
+    category: 'KADA', item_name: 'Rows kada', purity: '925', tray_location: 'ROWS', purchase_price: 900,
+    pieces: [{ gross_wt: 10, huid: 'ab12cd' }, { gross_wt: 11, item_code: typed.toLowerCase() }, { gross_wt: 12, item_name: 'Special kada' }]
+  });
+  assert.equal(r.status, 201);
+  assert.deepEqual(r.data.items.map(i => i.item_code), [preview[0], typed, preview[1]]);
+  assert.equal(r.data.items[0].huid, 'AB12CD');
+  assert.equal(r.data.items[2].item_name, 'Special kada');
+  assert.ok(r.data.items.every(i => i.purchase_price === 900 && i.pricing_mode === 'WEIGHT'));
+
+  // the same tag twice in one save (any spelling), or a tag already in stock, is refused
+  const nextBefore = (await admin.get('/api/stock/next-codes?category=KADA&count=1')).data.codes[0];
+  assert.equal(nextBefore, `K${n0 + 51}`); // new numbers continue above every tag, typed ones too
+  const twice = await admin.post('/api/stock/batch', { category: 'KADA', item_name: 'x', pieces: [{ gross_wt: 1, item_code: 'K9500' }, { gross_wt: 1, item_code: 'K09500' }] });
+  assert.equal(twice.status, 400);
+  assert.match(twice.data.error, /Row 2: tag K09500 is also on row 1/);
+  const taken = await admin.post('/api/stock/batch', { category: 'KADA', item_name: 'x', pieces: [{ gross_wt: 1 }, { gross_wt: 1, item_code: typed }] });
+  assert.equal(taken.status, 409);
+  assert.equal((await admin.get('/api/stock/next-codes?category=KADA&count=1')).data.codes[0], nextBefore); // nothing used up
+});
+
+test('imitation: fixed MRP (top or per row) or gram rate; pricing mode follows the price', async () => {
+  await admin.post('/api/stock/categories', { name: 'Imitation Set', metal_type: 'Imitation', prefix: 'IM' });
+
+  // fixed price: top MRP for every row unless the row has its own; name falls back to the category
+  const fixed = await admin.post('/api/stock/batch', {
+    category: 'IMITATION SET', metal_type: 'Imitation', pricing_mode: 'FIXED', fixed_price: 700, purchase_price: 400,
+    pieces: [{}, { fixed_price: 950, item_name: 'Bridal set' }]
+  });
+  assert.equal(fixed.status, 201);
+  assert.deepEqual(fixed.data.items.map(i => [i.item_code, i.item_name, i.fixed_price, i.pricing_mode]), [
+    ['IM001', 'IMITATION SET', 700, 'FIXED'],
+    ['IM002', 'Bridal set', 950, 'FIXED']
+  ]);
+  assert.equal(fixed.data.items[0].purchase_price, 400);
+  assert.equal(fixed.data.items[0].va_percent, 0);
+
+  // gram rate: weight x rate becomes the fixed sale price; weight and rate are required
+  const gram = await admin.post('/api/stock/batch', {
+    category: 'IMITATION SET', metal_type: 'Imitation', pricing_mode: 'GRAM_RATE', rate_per_gram: 45.5,
+    pieces: [{ gross_wt: 10 }, { gross_wt: 3.333 }]
+  });
+  assert.equal(gram.status, 201);
+  assert.deepEqual(gram.data.items.map(i => [i.fixed_price, i.pricing_mode, i.sale_rate_per_gram, i.gross_wt]), [
+    [455, 'GRAM_RATE', 45.5, 10],
+    [151.65, 'GRAM_RATE', 45.5, 3.333]
+  ]);
+  const noRate = await admin.post('/api/stock/batch', { category: 'IMITATION SET', metal_type: 'Imitation', pricing_mode: 'GRAM_RATE', pieces: [{ gross_wt: 1 }] });
+  assert.match(noRate.data.error, /rate per gram/);
+  const noWt = await admin.post('/api/stock/batch', { category: 'IMITATION SET', metal_type: 'Imitation', pricing_mode: 'GRAM_RATE', rate_per_gram: 40, pieces: [{}] });
+  assert.match(noWt.data.error, /Row 1: enter the weight/);
+
+  // the mode follows the price on edit: a gold item given a price becomes FIXED, cleared -> WEIGHT
+  const ring = (await admin.post('/api/stock', item({ category: 'RING 916', item_name: 'mode ring' }))).data.item;
+  assert.equal(ring.pricing_mode, 'WEIGHT');
+  const priced = await admin.patch(`/api/stock/${ring.id}`, { fixed_price: 25000, purchase_price: 21000 });
+  assert.deepEqual([priced.data.item.pricing_mode, priced.data.item.purchase_price], ['FIXED', 21000]);
+  assert.equal((await admin.patch(`/api/stock/${ring.id}`, { fixed_price: '' })).data.item.pricing_mode, 'WEIGHT');
+  // a gram-rate item keeps its mode when its price is corrected
+  const g0 = gram.data.items[0];
+  const fixedUp = await admin.patch(`/api/stock/${g0.id}`, { fixed_price: 460 });
+  assert.deepEqual([fixedUp.data.item.pricing_mode, fixedUp.data.item.fixed_price], ['GRAM_RATE', 460]);
 });

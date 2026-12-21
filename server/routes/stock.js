@@ -78,6 +78,18 @@ async function previewNextCode(cat, runner = db) {
   return null;
 }
 
+// The next `count` free codes WITHOUT using them up (for the rows of the multi-row form).
+async function previewNextCodes(cat, count, runner = db) {
+  const out = [];
+  let n = Math.max(Number(cat.last_number), Number(cat.series_start) - 1) + 1;
+  for (let i = 0; out.length < count && i < count + 1000; i++, n++) {
+    if (seriesFull(cat, n)) break;
+    const code = formatCode(cat, n);
+    if (!(await findTagOwner(runner, code))) out.push(code);
+  }
+  return out;
+}
+
 // Reserve the next code for real. The counter only goes up (row-locked), and a number that is
 // already taken in any spelling is skipped, so a code is never handed out twice.
 async function allocateNextCode(t, cat) {
@@ -236,6 +248,13 @@ router.patch('/categories/:id', async (req, res) => {
     if (err.code === '23505') return res.status(409).json({ error: `Another active category is already called "${cur.name}"` });
     throw err;
   }
+});
+
+router.get('/next-codes', async (req, res) => {
+  const cat = await findCategory(db, req.query.category);
+  if (!cat) return res.status(404).json({ error: `Unknown category "${req.query.category || ''}"` });
+  const count = Math.min(200, Math.max(1, parseInt(req.query.count, 10) || 1));
+  res.json({ category: cat.name, codes: await previewNextCodes(cat, count) });
 });
 
 router.get('/next-code', async (req, res) => {
@@ -422,8 +441,8 @@ router.post('/', async (req, res) => {
         `INSERT INTO stock_items (
            item_code, stock_type, metal_type, category, category_prefix, item_name,
            gross_wt, stone_wt, net_wt, quantity, va_percent, making_charge,
-           huid, tray_location, status, photo_url, created_by, purity, fixed_price
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'AVAILABLE', ?, ?, ?, ?)
+           huid, tray_location, status, photo_url, created_by, purity, fixed_price, purchase_price
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'AVAILABLE', ?, ?, ?, ?, ?)
          RETURNING *`,
         [
           finalCode,
@@ -443,7 +462,8 @@ router.post('/', async (req, res) => {
           String(photo_url || ''),
           req.user.username,
           metal.purity,
-          fixedPrice
+          fixedPrice,
+          optionalMoney(req.body.purchase_price)
         ]
       );
     });
@@ -461,45 +481,93 @@ router.post('/', async (req, res) => {
   }
 });
 
-// Several pieces of one design in one go: each piece gets its own next free tag and exact weight.
+// Same tag in any spelling (P50 = P050 = P-050) gives the same key.
+const tagKey = code => {
+  const m = code.match(TAG_RE);
+  return m ? `${m[1]}#${BigInt(m[2])}` : code;
+};
+
+// The multi-row form: N pieces of one design, one tag each. A row may carry its own tag (typed
+// over the suggested one), name, weight, HUID and price; otherwise the next free tag is used.
+// Imitation pricing: FIXED (each row's price, or the MRP at the top) or GRAM_RATE (weight x rate
+// per gram becomes the row's fixed sale price). Purchase price is optional and never billed.
 router.post('/batch', async (req, res) => {
   const b = req.body || {};
   const pieces = Array.isArray(b.pieces) ? b.pieces : [];
   if (!pieces.length) return res.status(400).json({ error: 'Enter at least one piece' });
   if (pieces.length > 200) return res.status(400).json({ error: 'At most 200 pieces at a time' });
-  const baseName = String(b.item_name || '').trim();
   const cat = await findCategory(db, b.category);
   if (!cat) return res.status(400).json({ error: `Unknown category "${b.category || ''}". Add it under Categories first.` });
   const metal = resolveMetal(b.metal_type, b.purity, cat);
   if (metal.error) return res.status(400).json({ error: metal.error });
+  const isImitation = metal.metal === 'Imitation';
+  // Imitation may leave the name blank: the category name is used.
+  const baseName = String(b.item_name || '').trim() || (isImitation ? cat.name : '');
+  const gramRate = isImitation && b.pricing_mode === 'GRAM_RATE';
+  const ratePerGram = gramRate ? optionalMoney(b.rate_per_gram) : null;
+  if (gramRate && ratePerGram === null) return res.status(400).json({ error: 'Enter the rate per gram' });
 
   const rows = [];
+  const seen = new Map();
   for (let i = 0; i < pieces.length; i++) {
     const p = pieces[i] || {};
+    const at = `Row ${i + 1}`;
     const name = String(p.item_name || baseName).trim();
     const gross = Number(parseFloat(p.gross_wt));
     const stone = Number(parseFloat(p.stone_wt) || 0);
-    const fixedPrice = optionalMoney(p.fixed_price ?? b.fixed_price);
-    if (!name) return res.status(400).json({ error: `Piece ${i + 1}: Item Name is required` });
-    if (fixedPrice === null && !(gross > 0)) return res.status(400).json({ error: `Piece ${i + 1}: Gross Weight must be greater than 0` });
+    let fixedPrice = optionalMoney(p.fixed_price ?? b.fixed_price);
+    if (!name) return res.status(400).json({ error: `${at}: Item Name is required` });
+    if (gramRate) {
+      if (!(gross > 0)) return res.status(400).json({ error: `${at}: enter the weight (price is weight x rate)` });
+      fixedPrice = optionalMoney(p.fixed_price) ?? Number((gross * ratePerGram).toFixed(2));
+    }
+    if (fixedPrice === null && !(gross > 0)) return res.status(400).json({ error: `${at}: Gross Weight must be greater than 0` });
     const priceError = imitationPriceError(metal.metal, fixedPrice);
-    if (priceError) return res.status(400).json({ error: `Piece ${i + 1}: ${priceError}` });
-    if (stone < 0 || (gross > 0 && stone > gross)) return res.status(400).json({ error: `Piece ${i + 1}: Stone weight can't be more than gross weight` });
+    if (priceError) return res.status(400).json({ error: `${at}: ${priceError}` });
+    if (stone < 0 || (gross > 0 && stone > gross)) return res.status(400).json({ error: `${at}: Stone weight can't be more than gross weight` });
+    const code = normalizeCode(p.item_code);
+    if (code) {
+      if (!/^[A-Z0-9][A-Z0-9/_-]{0,39}$/.test(code)) return res.status(400).json({ error: `${at}: tag may only contain letters, numbers, - / _` });
+      const key = tagKey(code);
+      if (seen.has(key)) return res.status(400).json({ error: `${at}: tag ${code} is also on row ${seen.get(key)}` });
+      seen.set(key, i + 1);
+    }
     const g = gross > 0 ? Number(gross.toFixed(3)) : 0;
-    rows.push({ name, gross: g, stone: Number(stone.toFixed(3)), net: Number(Math.max(0, g - stone).toFixed(3)), fixedPrice });
+    rows.push({
+      code, name, gross: g, stone: Number(stone.toFixed(3)), net: Number(Math.max(0, g - stone).toFixed(3)), fixedPrice,
+      huid: String(p.huid || '').trim().toUpperCase(),
+      purchase: optionalMoney(p.purchase_price ?? b.purchase_price)
+    });
   }
 
   try {
     const created = await db.tx(async t => {
-      const out = [];
+      // Typed tags first, so a suggested number can't be handed to another row in this batch.
       for (const r of rows) {
-        const code = await allocateNextCode(t, cat);
+        if (!r.code) continue;
+        const owner = await findTagOwner(t, r.code);
+        if (owner) { const e = new Error(tagTakenMessage(r.code, owner)); e.status = 409; throw e; }
+      }
+      // Hand out the next free tags for the other rows BEFORE saving anything: a typed tag raises
+      // the category counter when saved, and the rows must get the tags the form showed.
+      const codes = [];
+      for (const r of rows) {
+        let code = r.code;
+        if (!code) {
+          do { code = await allocateNextCode(t, cat); } while (seen.has(tagKey(code)));
+        }
+        codes.push(code);
+      }
+      const out = [];
+      for (const [i, r] of rows.entries()) {
+        const code = codes[i];
         out.push(await t.one(
           `INSERT INTO stock_items (
              item_code, stock_type, metal_type, category, category_prefix, item_name,
              gross_wt, stone_wt, net_wt, quantity, va_percent, making_charge,
-             huid, tray_location, status, photo_url, created_by, purity, fixed_price
-           ) VALUES (?, 'RETAIL', ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, '', ?, 'AVAILABLE', '', ?, ?, ?)
+             huid, tray_location, status, photo_url, created_by, purity, fixed_price,
+             pricing_mode, sale_rate_per_gram, purchase_price
+           ) VALUES (?, 'RETAIL', ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, 'AVAILABLE', '', ?, ?, ?, ?, ?, ?)
            RETURNING *`,
           [
             code,
@@ -507,12 +575,16 @@ router.post('/batch', async (req, res) => {
             cat.name,
             (code.match(TAG_RE) || [])[1] || cat.prefix,
             r.name, r.gross, r.stone, r.net,
-            Number(parseFloat(b.va_percent) || 0),
-            Number(parseFloat(b.making_charge) || 0),
+            isImitation ? 0 : Number(parseFloat(b.va_percent) || 0),
+            isImitation ? 0 : Number(parseFloat(b.making_charge) || 0),
+            r.huid,
             String(b.tray_location || 'MAIN STORE').trim().toUpperCase(),
             req.user.username,
             metal.purity,
-            r.fixedPrice
+            r.fixedPrice,
+            gramRate ? 'GRAM_RATE' : 'WEIGHT', // the database turns WEIGHT + price into FIXED
+            ratePerGram,
+            r.purchase
           ]
         ));
       }
@@ -522,6 +594,7 @@ router.post('/batch', async (req, res) => {
     res.status(201).json({ items: created, nextCode: await previewNextCode(fresh) });
   } catch (err) {
     if (err.status) return res.status(err.status).json({ error: err.message });
+    if (err.code === '23505') return res.status(409).json({ error: 'One of these tags already exists. Refresh the tag numbers and try again.' });
     throw err;
   }
 });

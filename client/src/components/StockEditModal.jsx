@@ -21,6 +21,7 @@ const toForm = it => ({
   va_percent: String(it.va_percent ?? '0'),
   making_charge: String(it.making_charge ?? '0'),
   fixed_price: it.fixed_price == null ? '' : String(it.fixed_price),
+  purchase_price: it.purchase_price == null ? '' : String(it.purchase_price),
   huid: it.huid ?? '',
   tray_location: it.tray_location ?? '',
   status: it.status ?? 'AVAILABLE',
@@ -155,8 +156,12 @@ export default function StockEditModal({ item, categories = [], onClose, onSaved
               <input type="number" step="1" min="0" value={form.making_charge} onChange={e => set('making_charge', e.target.value)} className={input} />
             </div>
             <div>
-              <label className={label}>Fixed Price (₹)</label>
+              <label className={label}>{String(form.metal_type).startsWith('Imitation') ? 'Sale Price / MRP (₹)' : 'Fixed Price (₹)'}</label>
               <input type="number" step="1" min="0" placeholder="by weight" value={form.fixed_price} onChange={e => set('fixed_price', e.target.value)} className={input} />
+            </div>
+            <div>
+              <label className={label}>Purchase Price (₹, opt.)</label>
+              <input type="number" step="1" min="0" value={form.purchase_price} onChange={e => set('purchase_price', e.target.value)} className={input} />
             </div>
             <div>
               <label className={label}>HUID</label>
@@ -215,7 +220,7 @@ export default function StockEditModal({ item, categories = [], onClose, onSaved
 
 const FIELD_LABELS = {
   item_name: 'Name', category: 'Category', metal_type: 'Metal', purity: 'Purity', gross_wt: 'Gross wt',
-  stone_wt: 'Stone wt', net_wt: 'Net wt', va_percent: 'VA %', making_charge: 'Making charge', fixed_price: 'Fixed price',
+  stone_wt: 'Stone wt', net_wt: 'Net wt', va_percent: 'VA %', making_charge: 'Making charge', fixed_price: 'Fixed price', purchase_price: 'Purchase price',
   huid: 'HUID', tray_location: 'Tray', status: 'Status', quantity: 'Quantity', lot_check: 'Lot check note'
 };
 const SOURCE_LABELS = { EDIT: 'Edit form', EXCEL: 'Excel update', AUDIT: 'Audit' };
