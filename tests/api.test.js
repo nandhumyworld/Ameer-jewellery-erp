@@ -963,3 +963,15 @@ test('tag templates: defaults per metal, save / validate / one default, permissi
   assert.equal((await admin.del(`/api/tag-templates/${made.data.id}`)).status, 200);
   assert.equal((await admin.del(`/api/tag-templates/${made.data.id}`)).status, 404);
 });
+
+test('retire page: metal and tray filters, and the true total', async () => {
+  await admin.post('/api/stock', item({ category: 'RING 916', item_name: 'Retire filter ring', tray_location: 'RF TRAY' }));
+  await admin.post('/api/stock', item({ category: 'KADA', item_name: 'Retire filter kada', tray_location: 'RF TRAY' }));
+  const gold = (await admin.get('/api/admin/stock?tray=RF%20TRAY&metal=Gold', PIN)).data;
+  assert.deepEqual(gold.items.map(i => i.item_name), ['Retire filter ring']);
+  assert.equal(gold.total, 1);
+  const silver = (await admin.get('/api/admin/stock?tray=RF%20TRAY&metal=Silver', PIN)).data;
+  assert.deepEqual(silver.items.map(i => i.item_name), ['Retire filter kada']);
+  assert.equal((await admin.get('/api/admin/stock?tray=RF%20TRAY', PIN)).data.total, 2);
+  assert.equal((await admin.get('/api/admin/stock?tray=RF%20TRAY&metal=Imitation', PIN)).data.total, 0);
+});

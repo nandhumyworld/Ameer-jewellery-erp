@@ -20,7 +20,7 @@ router.get('/stock/by-tag/:code', async (req, res) => {
 });
 
 router.get('/stock', async (req, res) => {
-  const { fromDate = '', toDate = '', category = 'ALL', status = 'ALL', item_code = '', retired = 'ACTIVE' } = req.query;
+  const { fromDate = '', toDate = '', category = 'ALL', status = 'ALL', item_code = '', retired = 'ACTIVE', metal = 'ALL', tray = 'ALL' } = req.query;
   const where = [];
   const params = [];
 
@@ -35,9 +35,19 @@ router.get('/stock', async (req, res) => {
     where.push(`created_at::date <= ?::date`);
     params.push(toDate);
   }
+  if (metal === 'Gold') {
+    where.push(`metal_type LIKE 'Gold%'`); // older rows may still say "Gold 916"
+  } else if (['Silver', 'Imitation'].includes(metal)) {
+    where.push(`metal_type = ?`);
+    params.push(metal);
+  }
   if (category !== 'ALL') {
     where.push(`category = ?`);
     params.push(category);
+  }
+  if (tray !== 'ALL') {
+    where.push(`tray_location = ?`);
+    params.push(tray);
   }
   if (status !== 'ALL') {
     where.push(`status = ?`);
@@ -49,9 +59,10 @@ router.get('/stock', async (req, res) => {
     params.push(q, q);
   }
 
-  const sql = `SELECT * FROM stock_items ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY id DESC LIMIT 1000`;
-  const items = await db.all(sql, params);
-  res.json({ items, total: items.length });
+  const whereSql = where.length ? 'WHERE ' + where.join(' AND ') : '';
+  const items = await db.all(`SELECT * FROM stock_items ${whereSql} ORDER BY id DESC LIMIT 1000`, params);
+  const { n } = await db.one(`SELECT count(*)::int AS n FROM stock_items ${whereSql}`, params);
+  res.json({ items, total: n });
 });
 
 router.post('/retire', async (req, res) => {

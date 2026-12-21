@@ -1,7 +1,11 @@
 import { useState, useEffect, useRef } from 'react';
-import { Lock, Archive, ShieldAlert, Search, RotateCcw, ScanBarcode } from 'lucide-react';
+import { Lock, Archive, ShieldAlert, RotateCcw, ScanBarcode, X } from 'lucide-react';
 import { api } from '../lib/api';
 import { useScanAutoSubmit } from '../lib/scanner';
+
+const NO_FILTERS = { fromDate: '', toDate: '', metal: 'ALL', category: 'ALL', tray: 'ALL', status: 'ALL', itemCode: '' };
+const when = v => (v ? new Date(v).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '');
+const metalLabel = it => (String(it.metal_type).startsWith('Gold') ? `Gold${it.purity ? ` ${it.purity}` : ''}` : it.metal_type);
 
 // Retire / Restore stock items. Items are never deleted: a retired item is hidden everywhere,
 // stays in the database forever, and its tag number can never be used again.
@@ -11,15 +15,14 @@ export default function AdminDeletePage({ user }) {
   const [unlocked, setUnlocked] = useState(false);
   const [pinError, setPinError] = useState('');
 
-  const [fromDate, setFromDate] = useState('');
-  const [toDate, setToDate] = useState('');
-  const [category, setCategory] = useState('ALL');
-  const [status, setStatus] = useState('ALL');
+  const [filters, setFilters] = useState(NO_FILTERS);
   const [view, setView] = useState('ACTIVE');
-  const [itemCode, setItemCode] = useState('');
-  const [categories, setCategories] = useState([]);
+  const [categoryList, setCategoryList] = useState([]); // category master (has metal)
+  const [trays, setTrays] = useState([]);
+  const [confirmRetire, setConfirmRetire] = useState(false);
 
   const [items, setItems] = useState([]);
+  const [total, setTotal] = useState(0);
   const [selectedIds, setSelectedIds] = useState(new Set());
   const [reason, setReason] = useState('');
   const [resultMsg, setResultMsg] = useState('');
@@ -56,38 +59,57 @@ export default function AdminDeletePage({ user }) {
     }
   };
 
-  const loadCategories = async () => {
+  const loadLists = async () => {
     try {
-      const f = await api.get('/api/stock/filters');
-      setCategories(f.categories || []);
+      const [cats, f] = await Promise.all([api.get('/api/stock/categories?all=1'), api.get('/api/stock/filters')]);
+      setCategoryList(cats);
+      setTrays(f.trays || []);
     } catch {
       // ignore
     }
   };
 
-  const searchStock = async (viewOverride) => {
+  // Ticked items stay ticked if they are still in the list after the filters change.
+  const searchStock = async () => {
     if (!unlocked) return;
-    const qs = new URLSearchParams({ fromDate, toDate, category, status, item_code: itemCode, retired: viewOverride || view });
+    const f = filters;
+    const qs = new URLSearchParams({
+      fromDate: f.fromDate, toDate: f.toDate, metal: f.metal, category: f.category, tray: f.tray,
+      status: f.status, item_code: f.itemCode.trim(), retired: view
+    });
     try {
       const res = await api.get(`/api/admin/stock?${qs.toString()}`, { 'x-admin-pin': pin });
-      setItems(res.items || []);
-      setSelectedIds(new Set());
+      const list = res.items || [];
+      setItems(list);
+      setTotal(res.total ?? list.length);
+      setSelectedIds(prev => new Set(list.filter(i => prev.has(i.id)).map(i => i.id)));
+      setErrorMsg('');
     } catch (err) {
       setErrorMsg(err.message);
     }
   };
 
   useEffect(() => {
-    if (unlocked) {
-      loadCategories();
-      searchStock();
-    }
-  }, [unlocked]);
+    if (unlocked) loadLists();
+  }, [unlocked]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Filters apply as they change (typing waits a moment).
+  useEffect(() => {
+    if (!unlocked) return;
+    const t = setTimeout(searchStock, 250);
+    return () => clearTimeout(t);
+  }, [unlocked, view, filters]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const setF = patch => setFilters(f => ({ ...f, ...patch }));
+  const filtersUsed = Object.keys(NO_FILTERS).some(k => filters[k] !== NO_FILTERS[k]);
+  const categoryOptions = categoryList
+    .filter(c => filters.metal === 'ALL' || c.metal_type === filters.metal)
+    .map(c => c.name);
 
   const changeView = (v) => {
     setView(v);
     setResultMsg('');
-    searchStock(v);
+    setConfirmRetire(false);
   };
 
   const toggleAll = () => {
@@ -117,6 +139,11 @@ export default function AdminDeletePage({ user }) {
       setErrorMsg('Enter a reason (at least 3 characters) before continuing.');
       return;
     }
+    if (action === 'retire' && !confirmRetire) {
+      setConfirmRetire(true);
+      return;
+    }
+    setConfirmRetire(false);
     try {
       const res = await api.post(`/api/admin/${action}`, { ids: list.map(i => i.id), reason }, { 'x-admin-pin': pin });
       setResultMsg(
@@ -215,48 +242,66 @@ export default function AdminDeletePage({ user }) {
         {scanMsg && <span className={`font-semibold ${scanMsg.ok ? 'text-emerald-700' : 'text-red-700'}`}>{scanMsg.text}</span>}
       </form>
 
-      {/* Filters */}
-      <div className="bg-white p-4 rounded-xl border border-stone-200 shadow-xs grid grid-cols-2 sm:grid-cols-6 gap-2.5 text-xs">
+      {/* Filters: apply as you change them */}
+      <div className="bg-white p-4 rounded-xl border border-stone-200 shadow-xs grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2.5 text-xs">
         <div>
-          <label className="block text-[10px] font-semibold text-stone-500 mb-1">Added From</label>
-          <input type="date" value={fromDate} onChange={e => setFromDate(e.target.value)} className="w-full px-2.5 py-2 border border-stone-300 rounded-lg" />
-        </div>
-        <div>
-          <label className="block text-[10px] font-semibold text-stone-500 mb-1">Added To</label>
-          <input type="date" value={toDate} onChange={e => setToDate(e.target.value)} className="w-full px-2.5 py-2 border border-stone-300 rounded-lg" />
+          <label className="block text-[10px] font-semibold text-stone-500 mb-1">Metal</label>
+          <select value={filters.metal} onChange={e => setF({ metal: e.target.value, category: 'ALL' })} className="w-full px-2.5 py-2 border border-stone-300 rounded-lg bg-white">
+            <option value="ALL">All Metals</option>
+            <option value="Gold">Gold</option>
+            <option value="Silver">Silver</option>
+            <option value="Imitation">Imitation</option>
+          </select>
         </div>
         <div>
           <label className="block text-[10px] font-semibold text-stone-500 mb-1">Category</label>
-          <select value={category} onChange={e => setCategory(e.target.value)} className="w-full px-2.5 py-2 border border-stone-300 rounded-lg bg-white">
-            <option value="ALL">All Categories</option>
-            {categories.map(c => <option key={c}>{c}</option>)}
+          <select value={filters.category} onChange={e => setF({ category: e.target.value })} className="w-full px-2.5 py-2 border border-stone-300 rounded-lg bg-white">
+            <option value="ALL">{filters.metal === 'ALL' ? 'All Categories' : `All ${filters.metal}`}</option>
+            {categoryOptions.map(c => <option key={c} value={c}>{c}</option>)}
+          </select>
+        </div>
+        <div>
+          <label className="block text-[10px] font-semibold text-stone-500 mb-1">Tray</label>
+          <select value={filters.tray} onChange={e => setF({ tray: e.target.value })} className="w-full px-2.5 py-2 border border-stone-300 rounded-lg bg-white">
+            <option value="ALL">All Trays</option>
+            {trays.map(t => <option key={t} value={t}>{t}</option>)}
           </select>
         </div>
         <div>
           <label className="block text-[10px] font-semibold text-stone-500 mb-1">Status</label>
-          <select value={status} onChange={e => setStatus(e.target.value)} className="w-full px-2.5 py-2 border border-stone-300 rounded-lg bg-white">
+          <select value={filters.status} onChange={e => setF({ status: e.target.value })} className="w-full px-2.5 py-2 border border-stone-300 rounded-lg bg-white">
             <option value="ALL">All Status</option>
-            <option value="AVAILABLE">AVAILABLE</option>
-            <option value="SOLD">SOLD</option>
-            <option value="AT_KARIGAR">AT_KARIGAR</option>
-            <option value="POLISH">POLISH</option>
-            <option value="DISPLAY">DISPLAY</option>
+            <option value="AVAILABLE">Available</option>
+            <option value="SOLD">Sold</option>
+            <option value="AT_KARIGAR">At Karigar</option>
+            <option value="POLISH">Polish</option>
+            <option value="DISPLAY">Display</option>
           </select>
+        </div>
+        <div>
+          <label className="block text-[10px] font-semibold text-stone-500 mb-1">Added From</label>
+          <input type="date" value={filters.fromDate} onChange={e => setF({ fromDate: e.target.value })} className="w-full px-2.5 py-2 border border-stone-300 rounded-lg" />
+        </div>
+        <div>
+          <label className="block text-[10px] font-semibold text-stone-500 mb-1">Added To</label>
+          <input type="date" value={filters.toDate} onChange={e => setF({ toDate: e.target.value })} className="w-full px-2.5 py-2 border border-stone-300 rounded-lg" />
         </div>
         <div>
           <label className="block text-[10px] font-semibold text-stone-500 mb-1">Tag / Name</label>
           <input
-            type="text" placeholder="RG-001..."
-            value={itemCode} onChange={e => setItemCode(e.target.value)}
+            type="text" placeholder="R9083, ring..."
+            value={filters.itemCode} onChange={e => setF({ itemCode: e.target.value })}
             className="w-full px-2.5 py-2 border border-stone-300 rounded-lg"
           />
         </div>
         <div className="flex items-end">
           <button
-            onClick={() => searchStock()}
-            className="w-full py-2 bg-stone-900 hover:bg-stone-800 text-white font-bold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer"
+            type="button"
+            disabled={!filtersUsed}
+            onClick={() => setFilters(NO_FILTERS)}
+            className="w-full py-2 bg-white border border-stone-300 hover:bg-stone-50 disabled:opacity-40 text-stone-800 font-bold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer"
           >
-            <Search className="w-3.5 h-3.5" /> Filter
+            <X className="w-3.5 h-3.5" /> Reset filters
           </button>
         </div>
       </div>
@@ -274,12 +319,15 @@ export default function AdminDeletePage({ user }) {
           <label className="flex items-center gap-2 text-xs font-bold cursor-pointer mr-auto">
             <input type="checkbox" checked={items.length > 0 && selectedIds.size === items.length} onChange={toggleAll} />
             Select All ({items.length} items)
+            {total > items.length && (
+              <span className="font-normal text-amber-800">· {total} match; showing the newest {items.length}. Use the filters to narrow down.</span>
+            )}
           </label>
           <input
             type="text"
             placeholder="Reason (required) e.g. damaged, melted, wrong entry"
             value={reason}
-            onChange={e => setReason(e.target.value)}
+            onChange={e => { setReason(e.target.value); setConfirmRetire(false); }}
             className="px-2.5 py-2 border border-stone-300 rounded-lg text-xs w-72"
           />
           <button
@@ -287,8 +335,14 @@ export default function AdminDeletePage({ user }) {
             onClick={() => runAction('retire')}
             className="px-4 py-2 bg-red-600 hover:bg-red-700 disabled:opacity-40 text-white font-bold text-xs rounded-lg flex items-center gap-1.5 cursor-pointer"
           >
-            <Archive className="w-3.5 h-3.5" /> Retire Selected ({selectedActive.length})
+            <Archive className="w-3.5 h-3.5" />
+            {confirmRetire ? `Yes, retire ${selectedActive.length} item(s) for good` : `Retire Selected (${selectedActive.length})`}
           </button>
+          {confirmRetire && (
+            <button type="button" onClick={() => setConfirmRetire(false)} className="px-3 py-2 border border-stone-300 rounded-lg font-bold text-xs cursor-pointer">
+              Cancel
+            </button>
+          )}
           {isAdmin && (
             <button
               disabled={selectedRetired.length === 0}
@@ -307,6 +361,7 @@ export default function AdminDeletePage({ user }) {
                 <th className="px-3 py-2 w-10"></th>
                 <th className="px-3 py-2">Tag</th>
                 <th className="px-3 py-2">Item Name</th>
+                <th className="px-3 py-2">Metal</th>
                 <th className="px-3 py-2">Category</th>
                 <th className="px-3 py-2 text-right">Net Wt</th>
                 <th className="px-3 py-2">Tray</th>
@@ -323,21 +378,29 @@ export default function AdminDeletePage({ user }) {
                   </td>
                   <td className="px-3 py-2 font-mono font-bold text-amber-900">{it.item_code}</td>
                   <td className="px-3 py-2 font-medium">{it.item_name}</td>
+                  <td className="px-3 py-2">{metalLabel(it)}</td>
                   <td className="px-3 py-2">{it.category}</td>
                   <td className="px-3 py-2 text-right font-bold">{Number(it.net_wt).toFixed(3)} g</td>
                   <td className="px-3 py-2">{it.tray_location}</td>
                   <td className="px-3 py-2">{it.status}</td>
-                  <td className="px-3 py-2 text-stone-500">{it.created_at}</td>
+                  <td className="px-3 py-2 text-stone-500 whitespace-nowrap">{when(it.created_at)}</td>
                   <td className="px-3 py-2">
                     {it.retired_at ? (
                       <span className="text-red-700 font-semibold">
-                        {it.retired_at} by {it.retired_by}
+                        {when(it.retired_at)} by {it.retired_by}
                         <span className="block font-normal text-stone-500">{it.retired_reason}</span>
                       </span>
                     ) : '-'}
                   </td>
                 </tr>
               ))}
+              {items.length === 0 && (
+                <tr>
+                  <td colSpan={10} className="px-3 py-8 text-center text-stone-500">
+                    No items match these filters.{filtersUsed ? ' Press "Reset filters" to see everything.' : ''}
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>
