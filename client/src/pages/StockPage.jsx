@@ -17,7 +17,8 @@ const EDIT_SHEET_HELP = [
   { Step: 7, What: 'created_at, last_printed_at and print_count are for reference only (when the tag was made and last sent to the printer). Changing them does nothing.' }
 ];
 
-export default function StockPage({ tagSettings, printerSettings, user }) {
+export default function StockPage({ printerSettings, user }) {
+  const canDesign = user?.role === 'ADMIN' || (user?.features || []).includes('TAG_DESIGNER');
   const canEdit = user?.role === 'ADMIN' || (user?.features || []).includes('STOCK_EDIT');
   const canAddCategory = user?.role === 'ADMIN' || (user?.features || []).includes('CATEGORY_ADD');
   const [categories, setCategories] = useState([]);
@@ -438,8 +439,8 @@ export default function StockPage({ tagSettings, printerSettings, user }) {
         />
       )}
       {historyItem && <StockHistoryModal item={historyItem} onClose={() => setHistoryItem(null)} />}
-      <TagPrintModal item={printItem} tagSettings={tagSettings} printerSettings={printerSettings} onClose={() => setPrintItem(null)} />
-      <TagPrintModal items={printItems} tagSettings={tagSettings} printerSettings={printerSettings} onClose={() => setPrintItems(null)} />
+      <TagPrintModal item={printItem} printerSettings={printerSettings} canDesign={canDesign} onClose={() => setPrintItem(null)} />
+      <TagPrintModal items={printItems} printerSettings={printerSettings} canDesign={canDesign} onClose={() => setPrintItems(null)} />
     </div>
   );
 }

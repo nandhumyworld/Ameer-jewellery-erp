@@ -50,6 +50,7 @@ function makeClient(base) {
     post: (p, b, h) => request('POST', p, b ?? {}, h),
     put: (p, b, h) => request('PUT', p, b ?? {}, h),
     patch: (p, b, h) => request('PATCH', p, b ?? {}, h),
+    del: (p, h) => request('DELETE', p, undefined, h),
     login: (username, password) => request('POST', '/api/auth/login', { username, password })
   };
 }

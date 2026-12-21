@@ -82,7 +82,6 @@ function Shell({ user, appEnv, onLogout, showChangePassword, setShowChangePasswo
   const navItems = NAV_ITEMS.filter(item => (item.adminOnly ? user.role === 'ADMIN' : can(item.feature)));
   const [activeTab, setActiveTab] = useState(navItems[0]?.id || 'BILLING');
   const [settings, setSettings] = useState({});
-  const [tagSettings, setTagSettings] = useState({});
   const [printerSettings, setPrinterSettings] = useState({});
   const [networkInfo, setNetworkInfo] = useState({ urls: [] });
   const [ratesDraft, setRatesDraft] = useState({ rate_gold_916: '7450', rate_gold_18k: '6120', rate_silver: '96' });
@@ -97,7 +96,6 @@ function Shell({ user, appEnv, onLogout, showChangePassword, setShowChangePasswo
       ]);
       setSettings(cfg.settings || {});
       setShopName(cfg.settings?.shop_name);
-      setTagSettings(cfg.tagSettings || {});
       setPrinterSettings(printers || {});
       setRatesDraft({
         rate_gold_916: cfg.settings?.rate_gold_916 || '7450',
@@ -258,12 +256,12 @@ function Shell({ user, appEnv, onLogout, showChangePassword, setShowChangePasswo
         )}
         {!showChangePassword && <>
         {activeTab === 'BILLING' && <BillingPage settings={settings} printerSettings={printerSettings} />}
-        {activeTab === 'STOCK' && <StockPage tagSettings={tagSettings} printerSettings={printerSettings} user={user} />}
+        {activeTab === 'STOCK' && <StockPage printerSettings={printerSettings} user={user} />}
         {activeTab === 'TAG_DESIGNER' && (
-          <TagDesignerPage tagSettings={tagSettings} printerSettings={printerSettings} onSaved={ts => setTagSettings(ts)} />
+          <TagDesignerPage />
         )}
         {activeTab === 'PRINTERS' && (
-          <PrinterSettingsPage printerSettings={printerSettings} tagSettings={tagSettings} onSaved={ps => setPrinterSettings(ps)} />
+          <PrinterSettingsPage printerSettings={printerSettings} canDesign={can('TAG_DESIGNER')} onSaved={ps => setPrinterSettings(ps)} />
         )}
         {activeTab === 'AUDIT' && (
           <AuditPage user={user} printerSettings={printerSettings} />

@@ -60,6 +60,7 @@ function createApp() {
   app.use('/api/ledgers', auth.requireFeature('LEDGERS'), require('./routes/ledgers'));
   app.use('/api/excel', require('./routes/excel')); // per-route checks inside
   app.use('/api/admin', auth.requireFeature('RETIRE'), require('./routes/admin'));
+  app.use('/api/tag-templates', auth.requireFeatureForWrites('TAG_DESIGNER'), require('./routes/tagTemplates'));
   app.use('/api/printers', auth.requireFeatureForWrites('PRINTERS'), require('./routes/printers'));
 
   app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));

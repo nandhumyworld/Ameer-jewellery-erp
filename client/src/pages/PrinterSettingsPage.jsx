@@ -5,7 +5,7 @@ import { getShopName } from '../lib/shop';
 import { dispatchThermalPrint } from '../lib/printer';
 import TagPrintModal from '../components/TagPrintModal';
 
-export default function PrinterSettingsPage({ printerSettings, tagSettings, onSaved }) {
+export default function PrinterSettingsPage({ printerSettings, canDesign = false, onSaved }) {
   const [form, setForm] = useState(printerSettings || {});
   const [statusMsg, setStatusMsg] = useState({}); // { barcode: {type,text}, thermal: {type,text}, a4: {type,text} }
   const [busyRole, setBusyRole] = useState('');
@@ -157,7 +157,8 @@ export default function PrinterSettingsPage({ printerSettings, tagSettings, onSa
             )}
 
             <div className="bg-amber-50 border border-amber-200 rounded-lg p-2.5 text-[11px] text-amber-900">
-              Linked Tag Size: <strong>{tagSettings?.tag_width_mm || 50}mm × {tagSettings?.tag_height_mm || 15}mm</strong> + {tagSettings?.tail_length_mm ?? 30}mm tail
+              Tag size comes from the tag template chosen when printing (default <strong>80 × 11 mm</strong>, the 30 mm tail included).
+              Set the printer driver's paper size to the same, and in the print window use Margins: None, Scale: 100%, no headers.
             </div>
 
             {statusMsg.barcode?.text && (
@@ -403,8 +404,8 @@ export default function PrinterSettingsPage({ printerSettings, tagSettings, onSa
       {/* Barcode Test Print Modal */}
       <TagPrintModal
         item={tagTestItem}
-        tagSettings={tagSettings}
         printerSettings={form}
+        canDesign={canDesign}
         onClose={() => setTagTestItem(null)}
       />
 

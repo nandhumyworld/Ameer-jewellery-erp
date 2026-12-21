@@ -910,3 +910,56 @@ test('retire page: a scanned tag is found in any spelling, retired items too', a
   const retired = await admin.get('/api/admin/stock/by-tag/K7070', PIN);
   assert.ok(retired.data.retired_at);
 });
+
+// ---------------------------------------------------------------- tag templates
+test('tag templates: defaults per metal, save / validate / one default, permissions, print log names the template', async () => {
+  let list = (await admin.get('/api/tag-templates')).data;
+  for (const m of ['Gold', 'Silver', 'Imitation']) {
+    const d = list.find(t => t.metal_type === m && t.is_default);
+    assert.ok(d, `default ${m} template`);
+    assert.equal(d.width_mm, 80);
+    assert.equal(d.height_mm, 11);
+    assert.equal(d.tail_mm, 30);
+    assert.ok(d.elements.some(e => e.type === 'barcode'));
+  }
+  const goldDefault = list.find(t => t.metal_type === 'Gold' && t.is_default);
+
+  const body = {
+    name: 'Gold Ring Big', metal_type: 'Gold', width_mm: 80, height_mm: 11, tail_mm: 30, is_default: true,
+    elements: [
+      { type: 'field', field: 'gross_wt', prefix: 'G:', x: 1, y: 0.5, w: 15, h: 3, font_pt: 8, bold: true, align: 'left', decimals: 3 },
+      { type: 'text', text: 'AMS', x: 26, y: 0.5, w: 10, h: 3, font_pt: 7, bold: true },
+      { type: 'barcode', x: 26, y: 6, w: 23, h: 4 }
+    ]
+  };
+  const made = await admin.post('/api/tag-templates', body);
+  assert.equal(made.status, 201);
+  assert.equal(made.data.elements[2].field, 'item_code');
+  list = (await admin.get('/api/tag-templates')).data;
+  assert.equal(list.filter(t => t.metal_type === 'Gold' && t.is_default).length, 1);
+  assert.equal(list.find(t => t.id === goldDefault.id).is_default, false);
+
+  assert.equal((await admin.post('/api/tag-templates', { ...body, name: 'gold ring big' })).status, 409);
+  assert.equal((await admin.post('/api/tag-templates', { ...body, name: 'x', elements: [{ ...body.elements[0], field: 'password_hash' }] })).status, 400);
+  assert.equal((await admin.post('/api/tag-templates', { ...body, name: 'x', elements: [{ ...body.elements[0], x: 60 }] })).status, 400); // past the printable 50 mm
+  assert.equal((await admin.post('/api/tag-templates', { ...body, name: 'x', tail_mm: 80 })).status, 400);
+  assert.equal((await admin.post('/api/tag-templates', { ...body, name: '' })).status, 400);
+
+  const upd = await admin.put(`/api/tag-templates/${made.data.id}`, { ...made.data, name: 'Gold Ring Tag 2', is_default: false });
+  assert.equal(upd.data.name, 'Gold Ring Tag 2');
+  await admin.put(`/api/tag-templates/${goldDefault.id}`, { ...goldDefault, is_default: true });
+
+  // staff without Tag Designer can read (to print) but not change templates
+  const staff = srv.client();
+  await staff.login('catstaff0', 'Staff#1234');
+  assert.equal((await staff.get('/api/tag-templates')).status, 200);
+  assert.equal((await staff.post('/api/tag-templates', { ...body, name: 'staff tpl' })).status, 403);
+  assert.equal((await staff.del(`/api/tag-templates/${made.data.id}`)).status, 403);
+
+  const it = (await admin.post('/api/stock', item({ category: 'KADA', item_name: 'Template print' }))).data.item;
+  await admin.post('/api/stock/print-log', { items: [{ id: it.id }], template_name: 'Gold Ring Tag 2' });
+  assert.equal((await admin.get(`/api/stock/${it.id}/history`)).data.prints[0].template_name, 'Gold Ring Tag 2');
+
+  assert.equal((await admin.del(`/api/tag-templates/${made.data.id}`)).status, 200);
+  assert.equal((await admin.del(`/api/tag-templates/${made.data.id}`)).status, 404);
+});

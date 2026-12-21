@@ -32,5 +32,6 @@ export const api = {
   get: (url, headers) => apiRequest(url, { method: 'GET', headers }),
   post: (url, body, headers) => apiRequest(url, { method: 'POST', body: JSON.stringify(body ?? {}), headers }),
   patch: (url, body, headers) => apiRequest(url, { method: 'PATCH', body: JSON.stringify(body ?? {}), headers }),
-  put: (url, body, headers) => apiRequest(url, { method: 'PUT', body: JSON.stringify(body ?? {}), headers })
+  put: (url, body, headers) => apiRequest(url, { method: 'PUT', body: JSON.stringify(body ?? {}), headers }),
+  del: (url, headers) => apiRequest(url, { method: 'DELETE', headers })
 };
