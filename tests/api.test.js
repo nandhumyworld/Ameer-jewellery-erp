@@ -874,3 +874,39 @@ test('print log: sending tags to the printer is recorded, exported, and does not
   const hist = (await admin.get(`/api/stock/${a.id}/history`)).data;
   assert.deepEqual(hist.prints.map(p => [p.copies, p.printed_by]), [[1, 'admin'], [3, 'admin']]);
 });
+
+// ---------------------------------------------------------------- audit by metal, retire-page scan
+test('audit: metal then category narrows the expected items; the audit remembers its metal', async () => {
+  await admin.post('/api/stock', item({ category: 'RING 916', item_name: 'Metal audit ring', tray_location: 'METAL TRAY' }));
+  await admin.post('/api/stock', item({ category: 'KADA', item_name: 'Metal audit kada', tray_location: 'METAL TRAY' }));
+  // an older-style row still counts as gold
+  await srv.db.run(`INSERT INTO stock_items (item_code, metal_type, category, category_prefix, item_name, tray_location, gross_wt, net_wt)
+                    VALUES ('R9990', 'Gold 916', 'RING 916', 'R', 'Old style ring', 'METAL TRAY', 1, 1)`);
+
+  const s = (await admin.post('/api/audit/sessions', { title: 'Gold only', tray_filter: 'METAL TRAY', metal_filter: 'Gold' })).data;
+  assert.equal(s.metal_filter, 'Gold');
+  const gold = (await admin.get(`/api/audit/sessions/${s.id}/summary`)).data;
+  assert.equal(gold.totalExpected, 2);
+  assert.ok(gold.missing.every(x => x.metal_type.startsWith('Gold')));
+
+  const silver = (await admin.get(`/api/audit/sessions/${s.id}/summary?tray=METAL%20TRAY&metal=Silver&category=KADA`)).data;
+  assert.equal(silver.totalExpected, 1);
+  assert.equal(silver.missing[0].item_name, 'Metal audit kada');
+  assert.equal((await admin.get(`/api/audit/sessions/${s.id}/summary?tray=METAL%20TRAY&metal=Silver&category=RING%20916`)).data.totalExpected, 0);
+  const bad = (await admin.post('/api/audit/sessions', { title: 'x', metal_filter: 'Brass' })).data;
+  assert.equal(bad.metal_filter, 'ALL');
+  await admin.post(`/api/audit/sessions/${s.id}/complete`);
+  await admin.post(`/api/audit/sessions/${bad.id}/complete`);
+});
+
+test('retire page: a scanned tag is found in any spelling, retired items too', async () => {
+  const it = (await admin.post('/api/stock', item({ category: 'KADA', item_code: 'K7070', item_name: 'Scan to retire' }))).data.item;
+  const hit = await admin.get('/api/admin/stock/by-tag/k-7070', PIN);
+  assert.equal(hit.status, 200);
+  assert.equal(hit.data.id, it.id);
+  assert.equal((await admin.get('/api/admin/stock/by-tag/K99999', PIN)).status, 404);
+  assert.equal((await admin.get('/api/admin/stock/by-tag/K7070')).status, 403); // PIN still required
+  await admin.post('/api/admin/retire', { ids: [it.id], reason: 'scan test' }, PIN);
+  const retired = await admin.get('/api/admin/stock/by-tag/K7070', PIN);
+  assert.ok(retired.data.retired_at);
+});

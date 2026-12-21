@@ -48,12 +48,22 @@ router.get('/sessions', async (req, res) => {
 });
 
 const userName = u => String(u.full_name || u.username).trim();
+const METAL_FILTERS = ['ALL', 'Gold', 'Silver', 'Imitation'];
+
+// Which filters a summary uses: what the screen asks for, else what the audit was started with.
+const filtersFor = (session, q = {}) => ({
+  tray: q.tray || session.tray_filter || 'ALL',
+  category: q.category || session.category_filter || 'ALL',
+  metal: METAL_FILTERS.includes(q.metal) ? q.metal : (session.metal_filter || 'ALL')
+});
 
 router.post('/sessions', async (req, res) => {
-  const { title = 'Tray Stock Audit', tray_filter = 'ALL', category_filter = 'ALL' } = req.body || {};
+  const { title = 'Tray Stock Audit', tray_filter = 'ALL', category_filter = 'ALL', metal_filter = 'ALL' } = req.body || {};
+  const metal = METAL_FILTERS.includes(metal_filter) ? metal_filter : 'ALL';
   const session = await db.one(
-    `INSERT INTO audit_sessions (title, tray_filter, category_filter, status, started_by) VALUES (?, ?, ?, 'ACTIVE', ?) RETURNING *`,
-    [String(title).trim() || 'Tray Stock Audit', tray_filter, category_filter, userName(req.user)]
+    `INSERT INTO audit_sessions (title, tray_filter, category_filter, metal_filter, status, started_by)
+     VALUES (?, ?, ?, ?, 'ACTIVE', ?) RETURNING *`,
+    [String(title).trim() || 'Tray Stock Audit', tray_filter, category_filter, metal, userName(req.user)]
   );
   broadcastAudit('session_created', session);
   res.status(201).json(session);
@@ -61,9 +71,15 @@ router.post('/sessions', async (req, res) => {
 
 // Expected items, what was found, and what is missing. A bulk lot counts as found only when
 // all its pieces were counted; until then it is listed as missing with "x of y found".
-async function buildSummary(session, trayFilter, catFilter) {
+async function buildSummary(session, { tray: trayFilter, category: catFilter, metal: metalFilter = 'ALL' }) {
   const where = [`status != 'SOLD'`, `retired_at IS NULL`];
   const params = [];
+  if (metalFilter === 'Gold') {
+    where.push(`metal_type LIKE 'Gold%'`); // older rows may still say "Gold 916"
+  } else if (metalFilter !== 'ALL') {
+    where.push(`metal_type = ?`);
+    params.push(metalFilter);
+  }
   if (trayFilter !== 'ALL') {
     where.push(`tray_location = ?`);
     params.push(trayFilter);
@@ -134,16 +150,14 @@ router.post('/sessions/:id/complete', async (req, res) => {
   );
   if (!session) return res.status(400).json({ error: 'This audit is already completed' });
   broadcastAudit('session_completed', session);
-  res.json(await buildSummary(session, session.tray_filter || 'ALL', session.category_filter || 'ALL'));
+  res.json(await buildSummary(session, filtersFor(session)));
 });
 
 router.get('/sessions/:id/summary', async (req, res) => {
   const id = parseInt(req.params.id, 10);
   const session = await db.one(`SELECT * FROM audit_sessions WHERE id = ?`, [id]);
   if (!session) return res.status(404).json({ error: 'Audit session not found' });
-  const trayFilter = req.query.tray || session.tray_filter || 'ALL';
-  const catFilter = req.query.category || session.category_filter || 'ALL';
-  res.json(await buildSummary(session, trayFilter, catFilter));
+  res.json(await buildSummary(session, filtersFor(session, req.query)));
 });
 
 // Record a scan. The scanner is always the logged-in user. The tag is found however it is

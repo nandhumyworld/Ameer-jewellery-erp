@@ -10,6 +10,15 @@ router.use(requireAdminPin());
 
 const parseIds = ids => (Array.isArray(ids) ? ids.map(n => parseInt(n, 10)).filter(n => Number.isInteger(n) && n > 0) : []);
 
+// One item by its tag, however it is written (P50 = P050), active or retired: the scan box.
+router.get('/stock/by-tag/:code', async (req, res) => {
+  const { findTagOwner, normalizeCode } = require('./stock');
+  const code = normalizeCode(req.params.code);
+  const owner = code ? await findTagOwner(db, code) : null;
+  if (!owner) return res.status(404).json({ error: `Tag "${code}" not found` });
+  res.json(await db.one(`SELECT * FROM stock_items WHERE id = ?`, [owner.id]));
+});
+
 router.get('/stock', async (req, res) => {
   const { fromDate = '', toDate = '', category = 'ALL', status = 'ALL', item_code = '', retired = 'ACTIVE' } = req.query;
   const where = [];

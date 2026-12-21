@@ -6,6 +6,7 @@ import {
 import { api } from '../lib/api';
 import { getShopName } from '../lib/shop';
 import { formatINR, getRateForMetal, buildWhatsAppUrl } from '../lib/format';
+import { useScanAutoSubmit } from '../lib/scanner';
 import ReceiptPrintModal from '../components/ReceiptPrintModal';
 
 export default function BillingPage({ settings, printerSettings }) {
@@ -196,7 +197,7 @@ export default function BillingPage({ settings, printerSettings }) {
   };
 
   const handleBarcodeEnter = async (e) => {
-    e.preventDefault();
+    e?.preventDefault?.();
     const code = scanInput.trim();
     if (!code) return;
     try {
@@ -210,6 +211,9 @@ export default function BillingPage({ settings, printerSettings }) {
       }
     }
   };
+
+  // A scanner without the Enter suffix still adds the item as soon as the tag is in.
+  const onScanKey = useScanAutoSubmit(() => handleBarcodeEnter());
 
   const updateCartItem = (idx, patch) => {
     setCart(prev =>
@@ -433,6 +437,7 @@ export default function BillingPage({ settings, printerSettings }) {
                     autoFocus
                     placeholder="Scan Barcode or Type Item Code / Name (e.g., RG-001) & press Enter..."
                     value={scanInput}
+                    onKeyDown={onScanKey}
                     onChange={e => setScanInput(e.target.value)}
                     className="w-full pl-10 pr-4 py-2.5 text-sm font-medium border border-stone-300 rounded-lg focus:ring-2 focus:ring-amber-500 outline-none"
                   />

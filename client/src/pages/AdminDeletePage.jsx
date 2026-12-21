@@ -1,6 +1,7 @@
-import { useState, useEffect } from 'react';
-import { Lock, Archive, ShieldAlert, Search, RotateCcw } from 'lucide-react';
+import { useState, useEffect, useRef } from 'react';
+import { Lock, Archive, ShieldAlert, Search, RotateCcw, ScanBarcode } from 'lucide-react';
 import { api } from '../lib/api';
+import { useScanAutoSubmit } from '../lib/scanner';
 
 // Retire / Restore stock items. Items are never deleted: a retired item is hidden everywhere,
 // stays in the database forever, and its tag number can never be used again.
@@ -23,6 +24,26 @@ export default function AdminDeletePage({ user }) {
   const [reason, setReason] = useState('');
   const [resultMsg, setResultMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
+  const [scanCode, setScanCode] = useState('');
+  const [scanMsg, setScanMsg] = useState(null);
+  const scanRef = useRef(null);
+
+  // Scan a tag: the item is added to the list (if not there) and ticked, ready to retire / restore.
+  const handleScan = async () => {
+    const code = scanCode.trim();
+    if (!code) return;
+    setScanCode('');
+    try {
+      const it = await api.get(`/api/admin/stock/by-tag/${encodeURIComponent(code)}`, { 'x-admin-pin': pin });
+      setItems(list => (list.some(x => x.id === it.id) ? list : [it, ...list]));
+      setSelectedIds(prev => new Set(prev).add(it.id));
+      setScanMsg({ ok: true, text: `${it.item_code} · ${it.item_name} selected${it.retired_at ? ' (retired)' : ''}` });
+    } catch (err) {
+      setScanMsg({ ok: false, text: err.message });
+    }
+    scanRef.current?.focus();
+  };
+  const onScanKey = useScanAutoSubmit(() => handleScan());
 
   const verifyPin = async (e) => {
     e.preventDefault();
@@ -172,6 +193,27 @@ export default function AdminDeletePage({ user }) {
           </button>
         ))}
       </div>
+
+      {/* Scan to select */}
+      <form
+        onSubmit={e => { e.preventDefault(); handleScan(); }}
+        className="bg-white p-3 rounded-xl border-2 border-amber-300 shadow-xs flex flex-wrap items-center gap-2 text-xs"
+      >
+        <div className="relative flex-1 min-w-56">
+          <ScanBarcode className="w-5 h-5 text-amber-700 absolute left-3 top-2" />
+          <input
+            ref={scanRef}
+            type="text"
+            placeholder="Scan a tag (or type it and press Enter) to select it..."
+            value={scanCode}
+            onKeyDown={onScanKey}
+            onChange={e => setScanCode(e.target.value.toUpperCase())}
+            className="w-full pl-10 pr-3 py-2 text-sm font-mono font-bold border border-stone-300 rounded-lg focus:ring-2 focus:ring-amber-500 outline-none"
+          />
+        </div>
+        <button type="submit" className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-lg cursor-pointer">Select</button>
+        {scanMsg && <span className={`font-semibold ${scanMsg.ok ? 'text-emerald-700' : 'text-red-700'}`}>{scanMsg.text}</span>}
+      </form>
 
       {/* Filters */}
       <div className="bg-white p-4 rounded-xl border border-stone-200 shadow-xs grid grid-cols-2 sm:grid-cols-6 gap-2.5 text-xs">

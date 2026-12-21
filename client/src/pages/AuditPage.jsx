@@ -4,6 +4,7 @@ import {
   Plus, Check, ShieldAlert, Flag, Download, X, UserRound
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { useScanAutoSubmit } from '../lib/scanner';
 import { getShopName, todayLocal } from '../lib/shop';
 import { buildWhatsAppUrl, exportSheetsToExcel } from '../lib/format';
 
@@ -44,6 +45,8 @@ export default function AuditPage({ user, printerSettings = {} }) {
   const [activeSessionId, setActiveSessionId] = useState(null);
   const [trayFilter, setTrayFilter] = useState('ALL');
   const [catFilter, setCatFilter] = useState('ALL');
+  const [metalFilter, setMetalFilter] = useState('ALL');
+  const [categoryList, setCategoryList] = useState([]); // category master, to list a metal's categories
   const [summary, setSummary] = useState(null);
   const [showMissingOnly, setShowMissingOnly] = useState(false);
   const [scanCode, setScanCode] = useState('');
@@ -55,18 +58,21 @@ export default function AuditPage({ user, printerSettings = {} }) {
   const [completing, setCompleting] = useState(false);
   const [result, setResult] = useState(null); // summary returned when an audit is completed
   const scanRef = useRef(null);
+  const onScanKey = useScanAutoSubmit(() => handleScan());
 
   const activeSession = sessions.find(s => s.id === activeSessionId) || null;
   const canScan = activeSession?.status === 'ACTIVE';
 
   const loadSessionsAndFilters = async (preferId = null) => {
     try {
-      const [sessList, f] = await Promise.all([
+      const [sessList, f, cats] = await Promise.all([
         api.get('/api/audit/sessions'),
-        api.get('/api/stock/filters')
+        api.get('/api/stock/filters'),
+        api.get('/api/stock/categories').catch(() => [])
       ]);
       setSessions(sessList);
       setFilters(f);
+      setCategoryList(cats);
       setActiveSessionId(current => {
         if (preferId) return preferId;
         if (current && sessList.some(s => s.id === current)) return current;
@@ -78,14 +84,14 @@ export default function AuditPage({ user, printerSettings = {} }) {
     }
   };
 
-  const loadSummary = async (sid = activeSessionId, tray = trayFilter, cat = catFilter) => {
+  const loadSummary = async (sid = activeSessionId, tray = trayFilter, cat = catFilter, metal = metalFilter) => {
     if (!sid) {
       setSummary(null);
       return;
     }
     try {
       const res = await api.get(
-        `/api/audit/sessions/${sid}/summary?tray=${encodeURIComponent(tray)}&category=${encodeURIComponent(cat)}`
+        `/api/audit/sessions/${sid}/summary?tray=${encodeURIComponent(tray)}&category=${encodeURIComponent(cat)}&metal=${encodeURIComponent(metal)}`
       );
       setSummary(res);
     } catch {
@@ -97,24 +103,38 @@ export default function AuditPage({ user, printerSettings = {} }) {
     loadSessionsAndFilters();
   }, []);
 
+  // Opening an audit shows it with the filters it was started with.
   useEffect(() => {
-    loadSummary(activeSessionId, trayFilter, catFilter);
-  }, [activeSessionId, trayFilter, catFilter]);
+    const s = sessions.find(x => x.id === activeSessionId);
+    if (!s) return;
+    setTrayFilter(s.tray_filter || 'ALL');
+    setMetalFilter(s.metal_filter || 'ALL');
+    setCatFilter(s.category_filter || 'ALL');
+  }, [activeSessionId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    loadSummary(activeSessionId, trayFilter, catFilter, metalFilter);
+  }, [activeSessionId, trayFilter, catFilter, metalFilter]);
+
+  // Categories to choose from: the chosen metal's categories, else every category in stock.
+  const categoryOptions = metalFilter === 'ALL'
+    ? (filters.categories || [])
+    : categoryList.filter(c => c.metal_type === metalFilter).map(c => c.name);
 
   // Live updates: every phone / counter scanning the same audit sees the others' scans.
   useEffect(() => {
     const es = new EventSource('/api/audit/events');
     es.addEventListener('connected', () => setSseConnected(true));
-    es.addEventListener('scan', () => loadSummary(activeSessionId, trayFilter, catFilter));
-    es.addEventListener('status_updated', () => loadSummary(activeSessionId, trayFilter, catFilter));
+    es.addEventListener('scan', () => loadSummary(activeSessionId, trayFilter, catFilter, metalFilter));
+    es.addEventListener('status_updated', () => loadSummary(activeSessionId, trayFilter, catFilter, metalFilter));
     es.addEventListener('session_created', () => loadSessionsAndFilters());
     es.addEventListener('session_completed', () => {
       loadSessionsAndFilters();
-      loadSummary(activeSessionId, trayFilter, catFilter);
+      loadSummary(activeSessionId, trayFilter, catFilter, metalFilter);
     });
     es.onerror = () => setSseConnected(false);
     return () => es.close();
-  }, [activeSessionId, trayFilter, catFilter]);
+  }, [activeSessionId, trayFilter, catFilter, metalFilter]);
 
   const handleCreateSession = async (e) => {
     e.preventDefault();
@@ -122,7 +142,8 @@ export default function AuditPage({ user, printerSettings = {} }) {
       const created = await api.post('/api/audit/sessions', {
         title: newTitle || `Audit ${new Date().toLocaleDateString()}`,
         tray_filter: trayFilter,
-        category_filter: catFilter
+        category_filter: catFilter,
+        metal_filter: metalFilter
       });
       setNewTitle('');
       setFeedback({ kind: 'ok', text: `Audit "${created.title}" started. Scan the tags now.` });
@@ -259,12 +280,24 @@ export default function AuditPage({ user, printerSettings = {} }) {
           </select>
 
           <select
+            value={metalFilter}
+            onChange={e => { setMetalFilter(e.target.value); setCatFilter('ALL'); }}
+            className="px-2.5 py-1.5 border border-stone-300 rounded-lg bg-white font-semibold"
+          >
+            <option value="ALL">All Metals</option>
+            <option value="Gold">Gold</option>
+            <option value="Silver">Silver</option>
+            <option value="Imitation">Imitation</option>
+          </select>
+
+          <select
             value={catFilter}
             onChange={e => setCatFilter(e.target.value)}
             className="px-2.5 py-1.5 border border-stone-300 rounded-lg bg-white font-semibold"
           >
-            <option value="ALL">All Categories</option>
-            {(filters.categories || []).map(c => <option key={c} value={c}>{c}</option>)}
+            <option value="ALL">{metalFilter === 'ALL' ? 'All Categories' : `All ${metalFilter} Categories`}</option>
+            {catFilter !== 'ALL' && !categoryOptions.includes(catFilter) && <option value={catFilter}>{catFilter}</option>}
+            {categoryOptions.map(c => <option key={c} value={c}>{c}</option>)}
           </select>
 
           {canScan && (
@@ -330,6 +363,7 @@ export default function AuditPage({ user, printerSettings = {} }) {
               disabled={!canScan}
               placeholder={canScan ? 'Scan the tag barcode or type the tag number (e.g. P050)...' : 'No running audit'}
               value={scanCode}
+              onKeyDown={onScanKey}
               onChange={e => setScanCode(e.target.value.toUpperCase())}
               className="w-full pl-10 pr-4 py-2.5 text-base font-mono font-bold border border-stone-300 rounded-lg focus:ring-2 focus:ring-amber-500 outline-none disabled:bg-stone-50"
             />
