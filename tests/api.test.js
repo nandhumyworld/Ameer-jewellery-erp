@@ -842,3 +842,35 @@ test('imitation: fixed MRP (top or per row) or gram rate; pricing mode follows t
   const fixedUp = await admin.patch(`/api/stock/${g0.id}`, { fixed_price: 460 });
   assert.deepEqual([fixedUp.data.item.pricing_mode, fixedUp.data.item.fixed_price], ['GRAM_RATE', 460]);
 });
+
+// ---------------------------------------------------------------- tag print log
+test('print log: sending tags to the printer is recorded, exported, and does not block an Excel update', async () => {
+  const a = (await admin.post('/api/stock', item({ category: 'KADA', item_name: 'Print kada', tray_location: 'PRINT TRAY' }))).data.item;
+  const b = (await admin.post('/api/stock', item({ category: 'KADA', item_name: 'Print kada 2', tray_location: 'PRINT TRAY' }))).data.item;
+
+  // before any print: created time is exported, printed time is blank
+  let exp = (await admin.get('/api/stock/export-for-edit?tray_location=PRINT%20TRAY')).data.rows;
+  const rowA = exp.find(r => r.item_code === a.item_code);
+  assert.match(rowA.created_at, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
+  assert.equal(rowA.last_printed_at, null);
+  assert.equal(rowA.print_count, 0);
+
+  assert.equal((await admin.post('/api/stock/print-log', { items: [{ id: a.id, copies: 3 }, { id: b.id }, { id: 999999 }] })).data.logged, 2);
+  assert.equal((await admin.post('/api/stock/print-log', { items: [{ id: a.id }] })).status, 201);
+  assert.equal((await admin.post('/api/stock/print-log', { items: [] })).status, 400);
+
+  exp = (await admin.get('/api/stock/export-for-edit?tray_location=PRINT%20TRAY')).data.rows;
+  const afterA = exp.find(r => r.item_code === a.item_code);
+  assert.match(afterA.last_printed_at, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
+  assert.equal(afterA.print_count, 4);
+  assert.equal(afterA.row_version, a.row_version); // printing does not change the item
+
+  // the exported file goes straight back in: reference columns are ignored, nothing is held back
+  const back = await admin.post('/api/excel/update', { rows: exp.map(r => ({ ...r, item_name: r.item_name + ' X' })), dryRun: false });
+  assert.equal(back.status, 200);
+  const nowA = (await admin.get(`/api/stock/by-code/${a.item_code}`)).data;
+  assert.equal(nowA.item_name, 'Print kada X');
+
+  const hist = (await admin.get(`/api/stock/${a.id}/history`)).data;
+  assert.deepEqual(hist.prints.map(p => [p.copies, p.printed_by]), [[1, 'admin'], [3, 'admin']]);
+});

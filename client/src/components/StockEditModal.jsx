@@ -250,6 +250,19 @@ export function StockHistoryModal({ item, onClose }) {
         </div>
         <div className="overflow-y-auto">
           {error && <div className="p-4 text-xs text-red-700">{error}</div>}
+          {data && (
+            <div className="px-4 py-2.5 bg-amber-50 border-b border-amber-200 text-xs text-amber-950 space-y-0.5">
+              <div>Added {new Date(data.item.created_at).toLocaleString()}{data.item.created_by ? ` by ${data.item.created_by}` : ''}</div>
+              {(data.prints || []).length === 0
+                ? <div>Tag not printed from the app yet.</div>
+                : (data.prints || []).map((p, i) => (
+                  <div key={i}>
+                    Tag sent to printer {new Date(p.printed_at).toLocaleString()} by {p.printed_by} · {p.copies} cop{p.copies === 1 ? 'y' : 'ies'}
+                    {p.template_name ? ` · ${p.template_name}` : ''}
+                  </div>
+                ))}
+            </div>
+          )}
           {data && !data.history.length && <div className="p-6 text-center text-xs text-stone-500">No changes since the item was added.</div>}
           {data && data.history.length > 0 && (
             <table className="w-full text-xs">

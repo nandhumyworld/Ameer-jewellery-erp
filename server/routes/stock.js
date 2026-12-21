@@ -377,10 +377,17 @@ router.get('/', async (req, res) => {
 // The tag number is the key and row_version tells the upload whether the item changed since.
 router.get('/export-for-edit', requireFeature('STOCK_EDIT'), async (req, res) => {
   const { whereSql, params } = buildStockWhere(req.query);
+  // created_at / last_printed_at / print_count are for reference: the update upload ignores them.
   const rows = await db.all(
     `SELECT item_code, row_version, item_name, category, metal_type, purity, gross_wt, stone_wt, net_wt,
-            va_percent, making_charge, fixed_price, huid, tray_location, status, stock_type, quantity
-       FROM stock_items ${whereSql} AND status <> 'SOLD' ORDER BY item_code`,
+            va_percent, making_charge, fixed_price, huid, tray_location, status, stock_type, quantity,
+            to_char(created_at, 'YYYY-MM-DD HH24:MI') AS created_at,
+            to_char(p.last_printed_at, 'YYYY-MM-DD HH24:MI') AS last_printed_at,
+            COALESCE(p.print_count, 0) AS print_count
+       FROM stock_items
+       LEFT JOIN (SELECT stock_item_id, MAX(printed_at) AS last_printed_at, SUM(copies) AS print_count
+                    FROM tag_print_log GROUP BY stock_item_id) p ON p.stock_item_id = stock_items.id
+       ${whereSql} AND status <> 'SOLD' ORDER BY item_code`,
     params
   );
   res.json({ rows });
@@ -599,6 +606,30 @@ router.post('/batch', async (req, res) => {
   }
 });
 
+// Tags sent to the printer: [{ id, copies }]. Called when Print is pressed in the tag window.
+router.post('/print-log', async (req, res) => {
+  const list = Array.isArray(req.body?.items) ? req.body.items : [];
+  const wanted = list
+    .map(x => ({ id: parseInt(x?.id, 10), copies: Math.min(500, Math.max(1, parseInt(x?.copies, 10) || 1)) }))
+    .filter(x => x.id > 0)
+    .slice(0, 500);
+  if (!wanted.length) return res.status(400).json({ error: 'No items to log' });
+  const template = String(req.body?.template_name || '').trim().slice(0, 100);
+  const logged = await db.tx(async t => {
+    let n = 0;
+    for (const w of wanted) {
+      const r = await t.one(
+        `INSERT INTO tag_print_log (stock_item_id, item_code, copies, template_name, printed_by)
+         SELECT id, item_code, ?, ?, ? FROM stock_items WHERE id = ? RETURNING id`,
+        [w.copies, template, req.user.username, w.id]
+      );
+      if (r) n++;
+    }
+    return n;
+  });
+  res.status(201).json({ logged });
+});
+
 // Edit an item. The tag number is locked; sold and retired items can't be changed.
 // Every changed field is written to the item's history. Send row_version to refuse
 // the save if someone else changed the item since it was opened.
@@ -634,7 +665,11 @@ router.get('/:id/history', requireFeature('STOCK_EDIT'), async (req, res) => {
        FROM stock_item_history WHERE stock_item_id = ? ORDER BY id DESC LIMIT 500`,
     [id]
   );
-  res.json({ item, history });
+  const prints = await db.all(
+    `SELECT copies, template_name, printed_by, printed_at FROM tag_print_log WHERE stock_item_id = ? ORDER BY id DESC LIMIT 200`,
+    [id]
+  );
+  res.json({ item, history, prints });
 });
 
 module.exports = router;

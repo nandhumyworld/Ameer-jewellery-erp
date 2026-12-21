@@ -13,7 +13,8 @@ const EDIT_SHEET_HELP = [
   { Step: 3, What: 'net_wt and stock_type are for reference only; net weight is worked out from gross - stone.' },
   { Step: 4, What: 'Deleting a row does nothing; items are never removed this way.' },
   { Step: 5, What: 'Excel page > Update existing items > choose the file. Check the preview, then confirm.' },
-  { Step: 6, What: 'If an item was changed in the ERP after you exported, that row is held back: export again.' }
+  { Step: 6, What: 'If an item was changed in the ERP after you exported, that row is held back: export again.' },
+  { Step: 7, What: 'created_at, last_printed_at and print_count are for reference only (when the tag was made and last sent to the printer). Changing them does nothing.' }
 ];
 
 export default function StockPage({ tagSettings, printerSettings, user }) {

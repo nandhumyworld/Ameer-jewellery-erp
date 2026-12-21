@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Printer, X } from 'lucide-react';
 import TagPreviewCard from './TagPreviewCard';
+import { api } from '../lib/api';
 
 // Prints one tag, several copies of one tag (a bulk lot: one per piece), or a list of tags
 // (several pieces added in one go). Each label is its own printed page.
@@ -22,7 +23,19 @@ export default function TagPrintModal({ item, items, tagSettings, printerSetting
   const totalH = Number(t.tag_height_mm) || 15;
   const barcodePrinter = printerSettings.barcode_printer_name || 'TSC TE244';
 
-  const handlePrint = () => {
+  // Record that these tags were sent to the printer (time, who, copies), then print.
+  // Test labels from the designer / printer settings have no id and are not logged.
+  const handlePrint = async () => {
+    const log = single
+      ? (single.id ? [{ id: single.id, copies: labels.length }] : [])
+      : list.filter(i => i.id).map(i => ({ id: i.id, copies: 1 }));
+    if (log.length) {
+      try {
+        await api.post('/api/stock/print-log', { items: log });
+      } catch {
+        // printing must still work if the log can't be written (e.g. no Stock permission)
+      }
+    }
     window.print();
   };
 
